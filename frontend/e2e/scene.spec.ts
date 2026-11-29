@@ -27,7 +27,7 @@ test("Cesium serves real assets and a visible geographic canvas", async ({
 test("missing aircraft mesh uses markers and explains degraded detail", async ({
   page,
 }) => {
-  await page.route("**/models/generic-aircraft.glb", (r) => r.abort());
+  await page.route("**/models/*.glb", (r) => r.abort());
   await page.goto("/");
   await expect(page.getByText(/Aircraft model unavailable/)).toBeVisible();
   await page.getByRole("button", { name: "Demo", exact: true }).click();

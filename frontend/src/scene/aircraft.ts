@@ -20,7 +20,7 @@ import {
   PolylineGlowMaterialProperty,
 } from "cesium";
 import {followSample,type FollowSample} from "../data/follow";
-import {aircraftModel, followAircraftModel} from "../data/aircraftModels";
+import {fallbackModelFile, sharedAircraftModel} from "../data/aircraftModels";
 import { displayPosition } from "../data/display";
 import { freshness } from "../data/freshness";
 import type { Track } from "../data/types";
@@ -181,9 +181,8 @@ export class AircraftLayer {
           },
           model: {
             uri: new CallbackProperty(()=>{
-              const type = current().latest.aircraft_type;
-              const file = (id === this.followId ? followAircraftModel(type) : aircraftModel(type)).file;
-              return this.modelResource(this.unavailableModels.has(file)?'generic-aircraft.glb':file);
+              const file = this.unavailableModels.has(sharedAircraftModel.file) ? fallbackModelFile : sharedAircraftModel.file;
+              return this.modelResource(file);
             },false),
             minimumPixelSize: new CallbackProperty(()=>id===this.followId?96:24,false),
             maximumScale: 100,
@@ -253,10 +252,11 @@ export class AircraftLayer {
   modelUnavailable(file:string) {
     if(this.disposed||this.unavailableModels.has(file))return;
     this.unavailableModels.add(file);
-    if(file==='generic-aircraft.glb')this.models=false;
-    this.onModelError(file==='generic-aircraft.glb'
-      ?'Aircraft model unavailable; showing position markers.'
-      :'An aircraft-specific model is unavailable; using the generic model.');
+    if (!this.unavailableModels.has(sharedAircraftModel.file)) return;
+    this.models = !this.unavailableModels.has(fallbackModelFile);
+    this.onModelError(this.models
+      ? 'A320 model unavailable; using the generic model.'
+      : 'Aircraft model unavailable; showing position markers.');
   }
   private modelResource(file:string):Resource {
     let resource=this.modelResources.get(file);
