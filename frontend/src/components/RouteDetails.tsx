@@ -1,54 +1,18 @@
 import {ExternalLink} from 'lucide-react';
+import {flightIdentity} from '../data/flightIdentity';
 import type {Observation} from '../data/types';
 import {changiIntent,intentLabel,routeFor} from '../data/routes';
 
-const iataByIcao = new Map([
-  ['AFR', 'AF'],
-  ['AIC', 'AI'],
-  ['ANA', 'NH'],
-  ['AXM', 'AK'],
-  ['BAW', 'BA'],
-  ['CEB', '5J'],
-  ['CPA', 'CX'],
-  ['ETD', 'EY'],
-  ['GIA', 'GA'],
-  ['HVN', 'VN'],
-  ['IGO', '6E'],
-  ['JAL', 'JL'],
-  ['KAL', 'KE'],
-  ['KLM', 'KL'],
-  ['MAS', 'MH'],
-  ['PAL', 'PR'],
-  ['QFA', 'QF'],
-  ['QTR', 'QR'],
-  ['SIA', 'SQ'],
-  ['TGW', 'TR'],
-  ['THA', 'TG'],
-  ['THY', 'TK'],
-  ['UAE', 'EK'],
-  ['VJC', 'VJ'],
-]);
 const singaporeDate = new Intl.DateTimeFormat('en-SG', {
   timeZone: 'Asia/Singapore',
   dateStyle: 'long',
 });
 
 function flightStatusUrl(o: Observation, hasMatchingRoute: boolean) {
-  const callsign = o.callsign?.trim();
-  if (!callsign) return null;
+  const identity = flightIdentity(o);
+  if (!identity || (identity.needsRouteEvidence && !hasMatchingRoute)) return null;
 
-  const normalized = callsign.toUpperCase().replace(/\s+/g, '');
-  const registration = o.registration?.toUpperCase().replace(/[\s-]+/g, '');
-  if (normalized === registration || normalized === o.provider_id.toUpperCase()) return null;
-
-  const match = /^([A-Z]{2,3}|[A-Z]\d|\d[A-Z])(\d{1,4})([A-Z]?)$/.exec(normalized);
-  if (!match) return null;
-  const couldBeUsRegistration = /^N[1-9](?:\d{0,4}|\d{0,3}[A-HJ-NP-Z])$/.test(normalized);
-  if (couldBeUsRegistration && !registration && !hasMatchingRoute) return null;
-
-  const [, carrier, number, suffix] = match;
-  const iata = suffix ? undefined : iataByIcao.get(carrier);
-  const flight = iata ? `${iata}${number}` : callsign;
+  const flight = identity.passengerNumber ?? identity.callsign;
   const observed = new Date((o.position_time ?? o.receipt_time) * 1000);
   if (Number.isNaN(observed.getTime())) return null;
 

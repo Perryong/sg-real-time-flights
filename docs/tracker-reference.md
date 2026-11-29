@@ -166,6 +166,16 @@ PYTHONPATH=. .venv/bin/python scripts/build_fixtures.py --check
 .venv/bin/python scripts/verify_airport.py
 ```
 
+Every pull request also builds Pages against a fixture API and checks passenger search, Singapore radar timing and both Malaysia wind views. To run the hosted checks locally from the repository root:
+
+```sh
+cd frontend
+npx playwright install chromium webkit
+VITE_API_BASE_URL=https://changi-feed.test VITE_LIVE_TRANSPORT=http npm run build:pages
+HOSTED_WEATHER_PAGES_TEST=1 npm run test:pages
+cd ..
+```
+
 Load and scenario checks (synthetic; never poll upstream):
 
 ```sh
@@ -187,7 +197,7 @@ In GitHub Actions, open **Develop a feature with pstack**, select **Run workflow
 
 To request a PR, install pstack for the Cursor account or team that runs the cloud agent, grant Cursor Cloud Agents access to this repository, set the repository Actions secret `CURSOR_API_KEY`, and select **Launch a Cursor Cloud Agent**. Launch uses your Cursor plan. Keep credentials out of both input fields.
 
-In Cursor you can also install pstack with `/add-plugin pstack`, run `/setup-pstack`, then use `/poteto-mode` with your brief and the `verify-changi` skill. With the project virtual environment active, the locked dependencies installed, Redis available and Playwright Chromium installed, run `sh scripts/verify-feature.sh` to reproduce the PR check.
+In Cursor you can also install pstack with `/add-plugin pstack`, run `/setup-pstack`, then use `/poteto-mode` with your brief and the `verify-changi` skill. With the project virtual environment active, the locked dependencies installed, Redis available and Playwright Chromium installed, run `sh scripts/verify-feature.sh` to reproduce the offline checks.
 
 ## Source archive
 
@@ -234,7 +244,7 @@ The daytime follow view uses the CC0 Poly Haven sky documented by [3DStreet](htt
 
 ## Regional weather overlays
 
-Use **Traffic** and **Weather** to switch views in the same sidebar. On smaller screens, the same controls appear in the map drawer. Use **Collapse panels** to see more of the map. Search for a callsign in Traffic. Select a flight to locate it, then open Weather to adjust a layer or replay rain radar.
+Use **Traffic** and **Weather** to switch views in the same sidebar. On smaller screens, the same controls appear in the map drawer. Use **Collapse panels** to see more of the map. In Traffic, search by callsign, registration or a supported passenger flight number. For example, `SQ442` and `sq 442` find the broadcast callsign `SIA442`. Select a flight to locate it, then open Weather to adjust a layer or replay rain radar.
 
 Wind and Rain radar are off initially and remember their state for the browser session. Both layers are available in Singapore Live mode, including Cesium aircraft-follow and pinned views. The Singapore aircraft map spans a 500 km radius; regional model wind samples cover that area, while the widest official NEA rain-radar product covers 480 km. Coverage outside the radar product remains unknown.
 
@@ -246,7 +256,7 @@ In Malaysia, **Wind** shows model estimates within 200 km of the selected airpor
 
 **Malaysia rain radar** displays RainViewer’s latest composite around the selected airport. The coverage mask marks Long Akah (LKH) and Long Lellang (LGL) as **Outside radar coverage**. A covered airport can have a valid radar frame with no rain echoes. The MYT timestamp identifies when RainViewer generated the composite. After 20 minutes, the latest usable frame carries an **Updates delayed** label. Individual station scan times can vary. The browser loads RainViewer imagery directly. Its personal-use terms require visible attribution. [Weather Maps API and coverage mask](https://www.rainviewer.com/api/weather-maps-api.html) · [RainViewer API terms](https://www.rainviewer.com/api.html)
 
-Singapore rain radar uses MSS/NEA's 480 km product through data.gov.sg, with observation time, explicit signed-image expiry and adjustable opacity. Its supplied geographic bounds are used for approximate placement of the local azimuthal-equidistant image; this is not precision navigation imagery. Missing, stale or expired data are hidden rather than presented as calm or dry conditions.
+Singapore rain radar uses MSS/NEA's 480 km product through data.gov.sg. The sidebar shows a loading message until the first image appears. During a refresh, the timestamp identifies the image still on the map. A transparent area on a loaded image means there is no visible radar echo there. If the image fails to load, the sidebar reports it as unavailable. The opacity slider adjusts the displayed image. Its supplied geographic bounds are used for approximate placement of the local azimuthal-equidistant image; this is not precision navigation imagery. Missing, stale or expired data are hidden rather than presented as calm or dry conditions.
 
 `GET /api/weather?layer=wind_regional|radar_wide|radar_history|changi_outlook` serves these new responses. Legacy `wind` and `radar` layers remain available for already-open older clients, with separate caches so 70 km images cannot appear as 480 km. Regional responses identify model/source/height/coverage explicitly; the common `observed_at` envelope field carries model valid time for `wind_regional`.
 

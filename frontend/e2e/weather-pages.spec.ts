@@ -1,4 +1,5 @@
-import {test,expect,type Locator,type Page} from '@playwright/test';
+import {expect,type Locator,type Page,type Route} from '@playwright/test';
+import {test} from './hostedFixtures';
 import fs from 'node:fs';
 import {visibleMarkers} from './visibleMarkers';
 function regionalGrid() {
@@ -395,6 +396,67 @@ for(const mobile of [false,true])test(`weather overlays and aircraft follow ${mo
  expect(errors).toEqual([]);
  expect(await page.evaluate(()=>({failed:window.__changiBenchmark?.failed,frames:window.__changiBenchmark?.frames.length}))).toMatchObject({failed:false,frames:expect.any(Number)});
  await expect(page.getByText(/3D rendering interrupted|WebGL context lost/)).toHaveCount(0);
+});
+
+test('Singapore live radar labels only installed images across refresh and replay', {tag:'@hosted-weather'}, async ({page}) => {
+ const start = Date.parse('2026-11-29T04:00:00Z') / 1000;
+ const host = 'https://dgs-backend-app-assets-production.s3.ap-southeast-1.amazonaws.com';
+ const frames = ['clear','rain','broken'].map((name,index) => ({
+  url:`${host}/fixture-${name}.png`, observed_at:start + index*300, expires_at:start+3600,
+  west:99.638609, south:-2.967382, east:108.290871, north:5.657912,
+ }));
+ const clearPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAC0lEQVR4nGNgQAcAABIAAXfx+gAAAAAASUVORK5CYII=','base64');
+ const rainPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGPg+s/wH4QZYAwARXIIITSkrKoAAAAASUVORK5CYII=','base64');
+ const pending = new Map<string,Route>();
+ let livePoll = 0;
+ await page.clock.install({time:new Date(start*1000)});
+ await useLiveWeather(page);
+ await page.route('**/api/weather?*', route => {
+  const layer = new URL(route.request().url()).searchParams.get('layer');
+  const envelope = {layer,state:'fresh',retry_after:300,range_km:480,message:null};
+  if(layer==='radar_history') {
+   const end = frames[1].observed_at;
+   return route.fulfill({json:{...envelope,observed_at:end,fetched_at:end,window_start:end-3600,window_end:end,expected_frames:13,frames:frames.slice(0,2)}});
+  }
+  if(layer!=='radar_wide')return route.fallback();
+  const frame = frames[livePoll++];
+  return route.fulfill({json:{...envelope,observed_at:frame.observed_at,fetched_at:frame.observed_at,radar:frame}});
+ });
+ await page.route(`${host}/fixture-*.png`, route => {pending.set(route.request().url(),route)});
+ const hold = async (index:number) => {
+  await expect.poll(() => pending.has(frames[index].url)).toBe(true);
+  return pending.get(frames[index].url)!;
+ };
+ const png = (body:Buffer) => ({contentType:'image/png',headers:{'access-control-allow-origin':'*'},body});
+ await page.goto('./');
+ await page.getByRole('group',{name:'Map panels'}).getByRole('button',{name:'Weather',exact:true}).click();
+ const weather = page.getByRole('region',{name:'Weather layers'});
+ const status = weather.locator('.weather-legend p[role=status]');
+ await weather.getByRole('button',{name:'Rain radar',exact:true}).click();
+ const clear = await hold(0);
+ await expect(status).toHaveText('Loading radar image…');
+ await clear.fulfill(png(clearPng));
+ await expect(status).toHaveText('12:00 SGT');
+
+ await page.clock.fastForward(301000);
+ const rain = await hold(1);
+ await expect(status).toHaveText('12:00 SGT');
+ await rain.fulfill(png(rainPng));
+ await expect(status).toHaveText('12:05 SGT');
+
+ await weather.getByRole('button',{name:'Past hour'}).click();
+ const replay = weather.getByRole('region',{name:'Rain radar playback'});
+ await expect(replay.getByRole('status')).toContainText('12:00 SGT');
+ await replay.getByRole('button',{name:'Return to Live'}).click();
+ await expect(replay).toHaveCount(0);
+ await expect(status).toHaveText('12:05 SGT');
+
+ await page.clock.fastForward(301000);
+ const broken = await hold(2);
+ await expect(status).toHaveText('12:05 SGT');
+ await broken.fulfill(png(Buffer.from('invalid PNG')));
+ await expect(status).toHaveText('Radar image unavailable. Waiting for the next frame.');
+ expect(livePoll).toBe(3);
 });
 
 test('hides stale regional estimates and expired wide radar images',async({page})=>{

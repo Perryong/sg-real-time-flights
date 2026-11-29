@@ -15,6 +15,36 @@ function inbound(){
  return t;
 }
 const props={selected:null,onSelect:()=>{},now,query:'',setQuery:()=>{},filter:'all',setFilter:()=>{},onDemo:()=>{},unavailable:false};
+it.each(['SQ442', 'sq 442', 'SIA442', 'sia 442', '9v-sma', '76c9a1'])(
+ 'finds the broadcast callsign with %s', query=>{
+  const aircraft=inbound();
+  Object.assign(aircraft.latest,{callsign:'SIA442',registration:'9V-SMA',provider_id:'76c9a1',route:null});
+  render(<TrafficList {...props} tracks={[aircraft]} mode='live' query={query} />);
+  expect(screen.getByRole('button',{name:'Select SIA442'})).toBeTruthy();
+ },
+);
+it('returns every exact passenger flight match without inferring aliases from suffixes or longer numbers',()=>{
+ const tracks=['SIA442', 'SIA 442', 'SIA442A', 'SIA4421', 'XYZ442'].map((callsign,index)=>{
+  const aircraft=track([now]);
+  aircraft.id=`live-${index}`;
+  Object.assign(aircraft.latest,{mode:'live',callsign});
+  return aircraft;
+ });
+ render(<TrafficList {...props} tracks={tracks} mode='live' query='SQ442' />);
+ expect(screen.getAllByRole('button',{name:/^Select /})).toHaveLength(2);
+ expect(screen.getAllByRole('button',{name:'Select SIA442'})).toHaveLength(1);
+ expect(screen.getAllByRole('button',{name:'Select SIA 442'})).toHaveLength(1);
+});
+it('does not derive passenger flight numbers from simulated callsigns or registrations',()=>{
+ const simulated=track([now]);
+ simulated.latest.callsign='SIA442';
+ const registered=inbound();
+ Object.assign(registered.latest,{callsign:'SIA442',registration:'SIA-442',route:null});
+ const {rerender}=render(<TrafficList {...props} tracks={[simulated]} mode='simulated' query='SQ442' />);
+ expect(screen.queryByRole('button',{name:'Select SIA442'})).toBeNull();
+ rerender(<TrafficList {...props} tracks={[registered]} mode='live' query='SQ442' />);
+ expect(screen.queryByRole('button',{name:'Select SIA442'})).toBeNull();
+});
 it('filters likely Changi traffic and keeps demo independent',()=>{
  const t=inbound();const {rerender}=render(<TrafficList {...props} tracks={[t]} mode='live' />);
  expect(screen.getByText('Likely inbound')).toBeTruthy();

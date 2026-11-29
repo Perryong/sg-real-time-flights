@@ -41,6 +41,25 @@ it('disables the radar at a Malaysian airport outside the coverage mask',()=>{
  expect(screen.queryByRole('button',{name:'Past hour'})).toBeNull();
 });
 
+it('shows the installed Singapore radar time while a newer image is pending',()=>{
+ const live={url:'https://example.test/rain.png',west:99.638609,south:-2.967382,east:108.290871,north:5.657912,observed_at:now-300,expires_at:now+1800};
+ function LiveRadar({frame}:{frame:typeof live}){
+  const playback=useRadarPlayback(true,frame,now);
+  const radar={phase:'ready' as const,data:{layer:'radar_wide' as const,range_km:480 as const,state:'fresh' as const,observed_at:frame.observed_at,fetched_at:now,retry_after:300,message:null,radar:frame}};
+  return <><WeatherControls {...props} radar={radar} playback={playback}/>
+   <button onClick={()=>playback.onReady(frame.observed_at)}>Install image</button></>;
+ }
+ const view=render(<LiveRadar frame={live}/>);
+ expect(screen.getByText('Loading radar image…')).toBeTruthy();
+ fireEvent.click(screen.getByRole('button',{name:'Install image'}));
+ expect(screen.getByText('15:55 SGT').getAttribute('datetime')).toBe(new Date(live.observed_at*1000).toISOString());
+ view.rerender(<LiveRadar frame={{...live,url:live.url+'?new',observed_at:now}}/>);
+ expect(screen.getByText('15:55 SGT')).toBeTruthy();
+ expect(screen.queryByText('16:00 SGT')).toBeNull();
+ fireEvent.click(screen.getByRole('button',{name:'Install image'}));
+ expect(screen.getByText('16:00 SGT')).toBeTruthy();
+});
+
 it('adds a delay notice beside the displayed Malaysia composite time when updates are old',()=>{
  const observedAt=now-1800;
  function LiveRadar(){
