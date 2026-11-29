@@ -40,6 +40,7 @@ export default function WeatherControls({id,hidden,compact=false,replayControls,
    <button aria-pressed={preferences.radar} disabled={!!unavailable} onClick={()=>toggle('radar')}><CloudRain size={15}/><span>Rain radar</span></button>
    <button ref={outlookButton} aria-haspopup="dialog" aria-expanded={showOutlook} aria-controls={showOutlook?changiOutlookId:undefined} disabled={!!unavailable} onClick={()=>showOutlook?dismissOutlook():setOutlookOpen(true)}><CloudSun size={15}/><span>Changi outlook</span></button>
   </div>
+  {showOutlook&&<ChangiOutlook load={outlook} now={now} modal={compact} onDismiss={dismissOutlook}/>}
   {unavailable?<p className="weather-note">{unavailable}</p>:enabled&&<details className="weather-details" open>
    <summary>Weather details</summary>
    {preferences.wind&&<div className="weather-legend">
@@ -60,6 +61,5 @@ export default function WeatherControls({id,hidden,compact=false,replayControls,
    {replayControls}
    {preferences.radar&&<a className="weather-credit" href="https://data.gov.sg/datasets/d_418e9ac3414fd927b7405631e0a7bc82/view" target="_blank" rel="noreferrer">MSS / NEA via data.gov.sg</a>}
   </details>}
-  {showOutlook&&<ChangiOutlook load={outlook} now={now} modal={compact} onDismiss={dismissOutlook}/>}
  </section>;
 }

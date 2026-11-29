@@ -314,21 +314,6 @@ input {
   box-shadow: 0 12px 40px #0004;
   backdrop-filter: blur(20px);
 }
-.left-panel-wrap {
-  position: absolute;
-  top: 19px;
-  left: var(--traffic-left);
-  bottom: 72px;
-  width: var(--traffic-width);
-  z-index: 5;
-  pointer-events: none;
-}
-.left-panel-wrap > * {
-  pointer-events: auto;
-}
-.map-panel-drawer {
-  display: contents;
-}
 .traffic-panel {
   height: 100%;
   display: flex;
@@ -618,19 +603,6 @@ input {
   background: #d1f4a5;
   color: #132017;
 }
-.collapse-panel {
-  position: absolute;
-  left: calc(100% + 8px);
-  top: 1px;
-  background: #10202b;
-  border: 1px solid #30414b;
-  width: 29px;
-  height: 31px;
-  border-radius: 5px;
-}
-.sidebar-closed .left-panel-wrap {
-  width: 0;
-}
 .map-topline {
   position: absolute;
   top: 25px;
@@ -641,9 +613,6 @@ input {
   align-items: center;
   z-index: 4;
   gap: 20px;
-}
-.sidebar-closed .map-topline {
-  left: 145px;
 }
 .map-breadcrumb {
   display: flex;
@@ -1683,7 +1652,7 @@ input {
 /* Dedicated aircraft-follow view: open canvas with a compact instrument card. */
 .region-picker select,.mobile-region-picker{color:var(--text);background:#101f29;border:1px solid #34434a;border-radius:7px;padding:7px 10px;font:inherit}
 .mobile-region-picker{display:none}
-.app.following .rail,.app.following .left-panel-wrap,.app.following .map-topline,.app.following .map-controls,.app.following .map-bottom,.app.following .simulation-banner,.app.following .playback-bar{display:none}
+.app.following .rail,.app.following .map-topline,.app.following .map-controls,.app.following .map-bottom,.app.following .simulation-banner,.app.following .playback-bar{display:none}
 .app.following .map-shade{opacity:0}
 .follow-panel{position:absolute;z-index:10;bottom:28px;left:50%;transform:translateX(-50%);width:min(680px,calc(100% - 36px));color:#eef1ed;background:rgba(12,24,32,.96);border:1px solid #3e5057;border-radius:16px;box-shadow:0 18px 65px #0008;overflow:hidden;max-height:58%;overflow-y:auto;scrollbar-width:thin}
 .follow-card-heading{display:flex;align-items:center;gap:14px;padding:16px 20px 12px}
@@ -1697,12 +1666,16 @@ input {
 .following .map-canvas {left:0;bottom:var(--follow-panel-height,320px)}
 .follow-panel {bottom:12px}
 @media(min-width:800px) and (max-width:1150px){.mobile-region-picker{display:block;position:absolute;z-index:5;left:84px;top:14px;max-width:160px;font-size:12px}}
+@media (min-width: 901px) and (max-width: 1150px) {
+  .app:not(.map-compact) .mobile-region-picker { left: var(--map-content-left); top: 23px; }
+  .app:not(.map-compact) .map-breadcrumb { visibility: hidden; }
+}
 
 .follow-route.route-unknown {padding:8px 20px;justify-content:center}
 .follow-route.route-unknown>strong {display:none}
 .follow-route.route-unknown>span svg {display:none}
 
-.weather-controls{position:absolute;right:84px;top:62px;z-index:7;width:var(--weather-width);border-radius:8px;background:#101e28f2}
+.app.following .weather-controls{position:absolute;top:14px;right:24px;z-index:7;width:var(--weather-width);border-radius:8px;background:#101e28f2}
 .weather-buttons{display:flex;padding:4px;gap:4px}
 .weather-buttons button{display:flex;align-items:center;justify-content:center;gap:5px;flex:1;min-width:0;min-height:38px;padding:0 5px;border:1px solid transparent;border-radius:5px;background:transparent;color:#adbec7;font-size:12px;line-height:1.15;cursor:pointer}
 .weather-buttons button:first-child{flex:.78}
@@ -1723,25 +1696,13 @@ input {
 .rain-labels{display:flex;justify-content:space-between;font-size:10px;margin:7px 0}
 .rain-scale{height:6px;border-radius:3px;margin-top:8px;background:linear-gradient(90deg,#00837d,#00babf,#00ffff,#008045,#00ca11,#00ff00,#ffff00,#ffc600,#ff8a00,#ff1f00,#c10000)}
 .weather-opacity{display:flex;gap:8px;align-items:center;font-size:10px;flex-wrap:wrap}.weather-opacity output{margin-left:auto}.weather-opacity input{width:100%;accent-color:#bbec87}
-.weather-credit{font-size:9px;color:#9eafb9}.app.following .weather-controls{top:14px;right:24px}
+.weather-credit{font-size:9px;color:#9eafb9}
 .weather-legend > .weather-credit{display:block;margin-top:5px}
-.changi-outlook{position:absolute;inset:calc(100% + 8px) 0 auto auto;margin:0;width:346px;max-width:none;max-height:min(570px,calc(100dvh - 235px));overflow:auto;overscroll-behavior:contain;padding:14px 16px;border:1px solid #3c505a;border-radius:12px;background:#101e28;color:#e6eeef;font-size:13px;scrollbar-width:thin;scrollbar-color:#475c65 #101e28}
-.weather-controls:has(.weather-details[open]) .changi-outlook{top:0;right:calc(100% + 10px)}
-.app:not(.map-compact) .workspace:has(.details-panel,.lost-notice) .weather-controls{right:calc(var(--aircraft-details-right) + var(--aircraft-details-width) + 12px)}
+.changi-outlook{margin:0;padding:14px 16px;border:1px solid #3c505a;border-radius:12px;background:#101e28;color:#e6eeef;font-size:13px;scrollbar-width:thin;scrollbar-color:#475c65 #101e28}
+.app.following:not(.map-compact) .changi-outlook{position:absolute;inset:calc(100% + 8px) 0 auto auto;width:346px;max-width:none;max-height:min(570px,calc(100dvh - 235px));overflow:auto;overscroll-behavior:contain}
+.app.following:not(.map-compact) .weather-controls:has(.weather-details[open]) .changi-outlook{top:0;right:calc(100% + 10px)}
 @media(max-width:1150px){
- .app:not(.map-compact) .weather-controls:has(.weather-details[open]) .changi-outlook{top:calc(100% + 8px);right:0;max-height:max(70px,calc(100dvh - min(320px,100dvh - 240px) - 225px))}
- .app:not(.map-compact).sidebar-open .workspace:has(.details-panel,.lost-notice) .weather-controls:has(.changi-outlook){
-   right:var(--aircraft-details-right);
-   max-height:calc(50% - 62px);
-   overflow:auto;
- }
- .app:not(.map-compact).sidebar-open .workspace:has(.details-panel,.lost-notice) .changi-outlook{
-   position:static;
-   width:100%;
-   max-height:none;
-   overflow:visible;
- }
- .app:not(.map-compact).sidebar-open .workspace:has(.changi-outlook) :is(.details-panel,.lost-notice){top:calc(50% + 8px)}
+ .app.following:not(.map-compact) .weather-controls:has(.weather-details[open]) .changi-outlook{top:calc(100% + 8px);right:0;max-height:max(70px,calc(100dvh - min(320px,100dvh - 240px) - 225px))}
 }
 .outlook-heading{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 8px}
 .outlook-heading h2{font-size:18px;line-height:1.2;font-weight:650;letter-spacing:-.02em}
@@ -1798,19 +1759,34 @@ input {
   min-width: 44px;
   min-height: 44px;
 }
-.map-compact:not(.following) .map-panel-drawer {
+.map-panel-drawer {
+  display: contents;
+}
+.app:not(.following) .map-panel-drawer {
   position: absolute;
-  z-index: 9;
-  left: calc(var(--rail-width) + var(--drawer-edge));
-  right: var(--drawer-edge);
-  bottom: var(--drawer-bottom);
   display: flex;
   flex-direction: column;
-  max-height: var(--drawer-limit);
   border: 1px solid #3c545e;
   border-radius: 12px;
   background: #101e28;
   box-shadow: 0 10px 35px #07101870;
+}
+.app:not(.map-compact,.following) .map-panel-drawer {
+  top: 19px;
+  left: var(--traffic-left);
+  width: var(--traffic-width);
+  max-height: calc(100% - 91px);
+  z-index: 5;
+}
+.app:not(.map-compact,.following) .map-panel-drawer[data-panel="traffic"] {
+  bottom: 72px;
+}
+.map-compact:not(.following) .map-panel-drawer {
+  left: calc(var(--rail-width) + var(--drawer-edge));
+  right: var(--drawer-edge);
+  bottom: var(--drawer-bottom);
+  max-height: var(--drawer-limit);
+  z-index: 9;
 }
 .map-compact:not(.following) .map-panel-drawer[data-panel="traffic"] {
   height: var(--drawer-limit);
@@ -1820,7 +1796,7 @@ input {
   align-items: center;
   gap: 4px;
   flex: none;
-  height: var(--drawer-toolbar);
+  height: var(--drawer-toolbar, 52px);
   padding: 3px 7px;
 }
 .map-panel-switcher button {
@@ -1854,17 +1830,12 @@ input {
   border: 0;
   border-radius: 6px;
 }
-.map-compact .map-panel-drawer .left-panel-wrap {
-  position: static;
+.map-panel-drawer .left-panel-wrap {
   flex: 1;
   min-height: 0;
-  width: auto;
   border-top: 1px solid var(--line);
 }
-.map-compact .map-panel-drawer:not([data-panel="traffic"]) .left-panel-wrap {
-  display: none;
-}
-.map-compact :is(.traffic-panel, .observer-panel) {
+.map-panel-drawer .traffic-panel {
   height: 100%;
   border: 0;
   border-radius: 0 0 12px 12px;
@@ -1984,11 +1955,9 @@ input {
 .map-compact:not(.following) .map-bottom {
   display: none;
 }
-.map-compact:not(.following) .map-panel-drawer .weather-controls:not([hidden]) {
-  position: static;
+.app:not(.following) .map-panel-drawer .weather-controls:not([hidden]) {
   display: flex;
   flex-direction: column;
-  width: auto;
   min-height: 0;
   border: 0;
   border-top: 1px solid var(--line);
@@ -1997,15 +1966,36 @@ input {
   box-shadow: none;
   backdrop-filter: none;
 }
-.map-compact .weather-buttons {
+.weather-buttons {
   flex: none;
 }
+.app:not(.map-compact,.following) .weather-controls {
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.app:not(.map-compact,.following) .weather-details {
+  max-height: none;
+  overflow: visible;
+}
+.app:not(.map-compact,.following) .changi-outlook {
+  position: static;
+  width: 100%;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+.changi-outlook, .weather-details, .weather-note { flex: none; }
 .map-compact .weather-buttons button {
   min-height: 44px;
   font-size: 12px;
   padding: 2px 4px;
 }
 .map-compact:not(.following) .weather-details {
+  flex: 0 1 auto;
   max-height: none;
   min-height: 0;
   scrollbar-width: thin;
@@ -2024,14 +2014,13 @@ input {
 .map-compact :is(.radar-history-open, .radar-replay-actions button) {
   min-height: 44px;
 }
-.map-compact .weather-details .radar-history-banner {
+.weather-details .radar-history-banner {
   position: static;
   transform: none;
   width: auto;
   margin: 9px 0;
 }
-.map-compact .changi-outlook,
-.map-compact .weather-controls:has(.weather-details[open]) .changi-outlook {
+.map-compact .changi-outlook {
   position: fixed;
   inset: auto 0 0;
   margin: 0 auto;
@@ -2043,7 +2032,7 @@ input {
 .map-compact .changi-outlook::backdrop { background: #06121bc7; }
 .map-compact .outlook-close { width: 44px; height: 44px; }
 .map-compact .outlook-days li { padding: 10px 0; }
-.map-compact.following .weather-controls {
+.app.map-compact.following .weather-controls {
   top: 12px;
   right: 12px;
   width: min(265px, calc(100% - 24px));
