@@ -219,6 +219,12 @@ export function JourneyPanel({ journey, usualRoute, selectedTime, onSelectTime, 
         {usualArrival ? <UsualEndpoint label="Usual arrival" code={usualArrival} /> :
           <AirportEndpoint label={completed ? "Observed arrival airport" : landed ? "Arrival" : "Intended arrival"}
             airport={arrival} time={landed || completed ? journey.arrivalTime : null} observation={completed} />}
+        {usualDeparture && !regional && journey.departureTime != null && (
+          <div className="journey-endpoint">
+            <dt>Departure time</dt>
+            <dd><time dateTime={new Date(journey.departureTime * 1000).toISOString()}>{fullTime.format(journey.departureTime * 1000)} SGT</time></dd>
+          </div>
+        )}
         {landed && intended && sameArrival !== true &&
           <AirportEndpoint label="Originally intended arrival" airport={intended} fullWidth />}
       </dl>

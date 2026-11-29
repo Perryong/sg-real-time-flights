@@ -51,6 +51,9 @@ it("shows the usual airport codes for missing airborne endpoints without assigni
     journey={{ ...journey, status: "airborne", origin: null, destination: null, plannedDestination: null }} />);
   expect(screen.getByText("Usual departure").parentElement?.textContent).toBe("Usual departurePER");
   expect(screen.getByText("Usual arrival").parentElement?.textContent).toBe("Usual arrivalWIII");
+  const actualDepartureTime = screen.getByText("Departure time").parentElement?.querySelector("time");
+  expect(actualDepartureTime?.dateTime).toBe(new Date(journey.departureTime! * 1000).toISOString());
+
 
   rerender(<JourneyPanel {...props} usualRoute={usualRoute}
     journey={{
