@@ -1,6 +1,7 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { viteStaticCopy } from "vite-plugin-static-copy";
+import { fileURLToPath } from "node:url";
 export default defineConfig(({mode}) => {
   const base = mode === "pages" ? "/sg-real-time-flights/" : "/";
   return {
@@ -17,6 +18,7 @@ export default defineConfig(({mode}) => {
   ],
   define: { CESIUM_BASE_URL: JSON.stringify(`${base}cesium/`) },
   server: {
+    fs: { allow: [fileURLToPath(new URL(".", import.meta.url)), fileURLToPath(new URL("../data/malaysia", import.meta.url))] },
     port: 5177,
     strictPort: true,
     proxy: {

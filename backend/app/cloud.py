@@ -1,6 +1,7 @@
 """On-demand cloud snapshots. No background collector or local persistence."""
 from collections import OrderedDict
 import asyncio
+import math
 import os
 import time
 import httpx
@@ -9,16 +10,39 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from .cloud_cache import RedisCache, CacheLimited, CacheUnavailable
 from .combined import CombinedProvider
-from .regions import REGIONS
+from .regions import MALAYSIA_AIRPORTS, REGIONS
 from .geocoding import router as geocoding_router
 from .weather import router as weather_router
 from .config import Settings
 from .contracts import Observation, SourceStatus, Track, Snapshot, PhaseEstimate, MovementSummary
 from .movements import day_bounds
-from .provider import AdsbFiProvider, FlyItalyProvider
+from .provider import FLYITALY_API_URL, AdsbFiProvider, FlyItalyProvider, ProviderError
 from .completed_journey import CompletedJourneyService, completed_journey_response, usual_journey_response
 from .service import FeedService
-from .journey import JourneyCache, JourneyService, find_observation, journey_response
+from .journey import JourneyAccessDenied, JourneyCache, JourneyService, find_observation, journey_response
+
+
+class MalaysiaAircraftProvider(FlyItalyProvider):
+    def __init__(self, client, api_key, clock, cache):
+        super().__init__(client, api_key, clock)
+        self.budget = JourneyCache(clock, cache, api_key, provider='malaysia-aircraft',
+                                   daily_limit=2880, rate_limit=16, window_seconds=60)
+
+    async def fetch(self):
+        try:
+            await self.budget.reserve()
+        except CacheLimited:
+            raise ProviderError('quota_exhausted', retry_after=60) from None
+        except JourneyAccessDenied:
+            raise ProviderError('access_denied', retry_after=60) from None
+        try:
+            return await super().fetch()
+        except ProviderError as error:
+            if error.pause:
+                await self.budget.put('access-denied', {'denied': True}, 900)
+            elif error.code == '429':
+                await self.budget.pause(max(60, math.ceil(error.retry_after or 60)))
+            raise
 
 
 class CloudFeed:
@@ -56,13 +80,17 @@ class CloudFeed:
         if not claim.token:
             if not previous.get('snapshot'): raise CacheUnavailable()
             return self.render(previous['snapshot'])
-        primary, regional = self.providers or (AdsbFiProvider(self.client,self.clock),
-            FlyItalyProvider(self.client,self.settings.flyitaly_api_key,self.clock) if self.settings.flyitaly_enabled else None)
-        if self.region!='singapore' and self.providers is None:
-            primary=None
-            if regional is not None:
-                lat,lon,radius=REGIONS[self.region]
-                regional.URL=f'https://api.flyitalyadsb.com/v2/lat/{lat}/lon/{lon}/dist/{radius}?with=route'
+        if self.providers is not None:
+            primary, regional = self.providers
+        else:
+            primary = AdsbFiProvider(self.client, self.clock) if self.region == 'singapore' else None
+            regional = None
+            if self.settings.flyitaly_enabled:
+                args = (self.client, self.settings.flyitaly_api_key, self.clock)
+                regional = (MalaysiaAircraftProvider(*args, self.cache) if self.region in MALAYSIA_AIRPORTS
+                            else FlyItalyProvider(*args))
+                lat, lon, radius = REGIONS[self.region]
+                regional.URL = f'{FLYITALY_API_URL}/lat/{lat}/lon/{lon}/dist/{radius}?with=route'
         checkpoint_lock = asyncio.Lock()
         reserved = {}
         async def checkpoint():

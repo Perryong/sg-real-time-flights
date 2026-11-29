@@ -2,15 +2,18 @@ import { liveAvailable } from "../data/hosting";
 import { useEffect, useRef } from "react";
 import { X, ExternalLink, Layers3 } from "lucide-react";
 import type { Airport, FeedStatus } from "../data/types";
+import type { MalaysiaAirport } from "../data/regions";
 export default function SourceDetails({
   airport,
   isChangi = true,
+  malaysiaAirport,
   status,
   transport,
   onClose,
 }: {
   airport: Airport | null;
   isChangi?:boolean;
+  malaysiaAirport?:MalaysiaAirport;
   status?: FeedStatus;
   transport: string;
   onClose: () => void;
@@ -74,7 +77,7 @@ export default function SourceDetails({
           <br />
           An honest picture.
         </h2>
-        <p>{airport?.caveat ?? "Airport source information is loading."}</p>
+          <p>{malaysiaAirport?`The map marks ${malaysiaAirport.name} at its published airport coordinates.`:airport?.caveat ?? "Airport source information is loading."}</p>
         {!liveAvailable && <p>This GitHub Pages edition is a synthetic demo. Live aircraft require a separately connected live-data server.</p>}
         <div className="source-card">
           <h3>Aircraft observations</h3>
@@ -124,7 +127,7 @@ export default function SourceDetails({
             <div><dt>Next check</dt><dd>{regional.next_retry == null ? "Not scheduled" : new Date(regional.next_retry * 1000).toISOString()}</dd></div>
             {regional.error_code && <div><dt>Source notice</dt><dd>{regional.error_code}</dd></div>}
           </dl>}
-          <p>When enabled, FlyItalyADSB checks the selected region every 30 seconds: 500 km around Singapore, or 200 km around London or Tokyo.
+          <p>When enabled, FlyItalyADSB checks the selected region every 30 seconds. Coverage is 500 km around Singapore or 200 km around the selected Malaysian airport or Tokyo.
             Aircraft appear once using the newest reported position. Ground aircraft
             are included when reported; this is not a complete parking inventory.
             The usual route reflects observations for the callsign over the last seven days. Today’s destination is unconfirmed.
@@ -152,14 +155,19 @@ export default function SourceDetails({
             aircraft without a received position remain absent.</p>
           <a href="https://opensky-network.org/" target="_blank" rel="noreferrer">OpenSky Network <ExternalLink size={12} /></a>
         </div>
-        <div className="source-card">
+        {malaysiaAirport?<div className="source-card">
+          <h3>Malaysia weather</h3>
+          <p>Open-Meteo provides wind-model estimates at 10 m within 200 km of the airport, plus humidity, pressure and the next five days at the airport. Rain radar is unavailable in Malaysia.</p>
+          <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo</a>
+          <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">Weather data: CC BY 4.0</a>
+        </div>:<div className="source-card">
           <h3>Singapore weather</h3>
           <p>Regional surface winds within 500 km use Open-Meteo weather-model estimates at 10 m height. Arrows point downwind at model samples; they are not measured station readings or aircraft-altitude winds. The displayed wind time is the model valid time. Rain uses the 480 km Meteorological Service Singapore / NEA radar through data.gov.sg, placed approximately using the provider's geographic bounds. Radar coverage does not extend to the full 500 km aircraft radius. Old or expired observations are hidden; missing readings do not mean calm or dry weather. Shared caching and request limits may pause updates.</p>
           <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Regional wind: Open-Meteo</a>
           <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">Wind data: CC BY 4.0</a>
           <a href="https://data.gov.sg/open-data-licence" target="_blank" rel="noreferrer">Singapore Open Data Licence</a>
           <a href="https://data.gov.sg/datasets/d_418e9ac3414fd927b7405631e0a7bc82/view" target="_blank" rel="noreferrer">MSS rain radar</a>
-        </div>
+        </div>}
         <div className="source-card">
           <h3>Airport & map geometry</h3>
           <p>Airbus5717 created the A320-200 model. We scaled it to 37.57 m and centered it for the follow camera.</p>

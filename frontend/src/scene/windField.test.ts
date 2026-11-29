@@ -1,6 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import type {WindPoint} from '../data/weather';
-import {buildWindField, rasterWindField, regionalWindBounds, sampleWind, windPaths, withinWindRegion} from './windField';
+import {buildWindField, rasterWindField, sampleWind, windPaths} from './windField';
 
 const point=(north:number,east:number,lat:number,lon:number,from_deg=45,speed_mps=7):WindPoint=>
   ({id:`regional:${north}:${east}`,lat,lon,from_deg,speed_mps});
@@ -19,6 +19,15 @@ describe('regional wind field',()=>{
       expect(path.at(-1)!.lon).toBeLessThan(path[0].lon);
       expect(path.at(-1)!.lat).toBeLessThan(path[0].lat);
     }
+  });
+
+  it('shades and animates Bario wind at the reported coordinates',()=>{
+    const grid=[0,1].flatMap(row=>[0,1].map(col=>point(row,col,3.7+row*.8,115.4+col*.8)));
+    const field=buildWindField(grid,'my-wbgz');
+    expect(sampleWind(field,115.8,4.1)).toBeDefined();
+    expect(pixelAt(rasterWindField(field,128),128,115.8,4.1,field.bounds)[3]).toBe(255);
+    expect(windPaths(field).length).toBeGreaterThan(0);
+    expect(field.contains(103.9915,1.3644)).toBe(false);
   });
 
   it('interpolates components through north and does not invent wind when vectors cancel',()=>{
@@ -65,7 +74,7 @@ describe('regional wind field',()=>{
     expect(fadedEdge).toBeGreaterThan(0);
     expect(fadedEdge).toBeLessThan(255);
     expect(pixelAt(pixels,256,105.05,5.78)[3]).toBe(0);
-    expect(windPaths(field).flat().every(({lon,lat})=>withinWindRegion(lon,lat))).toBe(true);
+    expect(windPaths(field).flat().every(({lon,lat})=>field.contains(lon,lat))).toBe(true);
   });
 
   it('caps trail count at six per covered cell',()=>{
@@ -86,8 +95,8 @@ describe('regional wind field',()=>{
   );
 });
 
-function pixelAt(pixels:Uint8ClampedArray,size:number,lon:number,lat:number){
-  const {west,south,east,north}=regionalWindBounds;
+function pixelAt(pixels:Uint8ClampedArray,size:number,lon:number,lat:number,bounds=buildWindField([]).bounds){
+  const {west,south,east,north}=bounds;
   const x=Math.floor((lon-west)/(east-west)*size);
   const y=Math.floor((north-lat)/(north-south)*size);
   const at=(y*size+x)*4;

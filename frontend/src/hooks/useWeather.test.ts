@@ -41,3 +41,18 @@ it('retains dated Changi data on refresh failure and stops checks while closed',
  await act(()=>vi.advanceTimersByTimeAsync(1800000));
  expect(hook.result.current.phase).toBe('off');expect(fetcher).toHaveBeenCalledTimes(2);
 });
+it('checks the selected airport immediately without carrying over Changi outlook',async()=>{
+ vi.useFakeTimers();vi.spyOn(document,'visibilityState','get').mockReturnValue('visible');
+ const now=Date.now()/1000;
+ const changi={layer:'changi_outlook',state:'fresh',observed_at:now,fetched_at:now,retry_after:900,message:null,source:'Open-Meteo',
+  location:{name:'Changi Airport',lat:1.3644,lon:103.9915},current:{humidity_pct:75,pressure_msl_hpa:1005},daily:[]};
+ const fetcher=vi.fn().mockResolvedValueOnce(Response.json(changi)).mockResolvedValueOnce(new Response('{}',{status:503}));
+ vi.stubGlobal('fetch',fetcher);
+ const hook=renderHook(({region})=>useWeatherLayer('changi_outlook',true,region),{initialProps:{region:'singapore' as 'singapore'|'my-wmkk'}});
+ await act(()=>vi.advanceTimersByTimeAsync(0));expect(hook.result.current).toMatchObject({phase:'ready',data:changi});
+ hook.rerender({region:'my-wmkk'});
+ expect(hook.result.current.phase).toBe('loading');
+ await act(()=>vi.advanceTimersByTimeAsync(0));
+ expect(fetcher.mock.calls[1][0]).toBe('/api/weather?layer=changi_outlook&region=my-wmkk');
+ expect(hook.result.current).toEqual({phase:'error',message:'Weather temporarily unavailable.'});
+});

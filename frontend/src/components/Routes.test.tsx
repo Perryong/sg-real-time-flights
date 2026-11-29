@@ -25,6 +25,11 @@ it('filters likely Changi traffic and keeps demo independent',()=>{
  expect(screen.getByRole('button',{name:'Select SIA214'})).toBeTruthy();
  expect(screen.queryByText('Likely inbound')).toBeNull();
 });
+it('shows the usual route in foreign traffic without a Changi direction label',()=>{
+ render(<TrafficList {...props} tracks={[inbound()]} mode="live" regionName="Bario Airport" airportCodes="BBN · WBGZ" isChangi={false}/>);
+ expect(screen.getByText('Usual route · PER → SIN')).toBeTruthy();
+ expect(screen.queryByText(/Likely inbound|Likely outbound|Direction unknown/)).toBeNull();
+});
 it('explains historical evidence and links to official boards',()=>{
  render(<AircraftDetails track={inbound()} now={now} follow={false} onFollow={()=>{}} onClose={()=>{}} />);
  expect(screen.getByText(/Usual route · PER → SIN/)).toBeTruthy();

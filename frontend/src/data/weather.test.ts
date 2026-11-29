@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {changiForecastDates,outlookFreshness,parseWeather,weatherCurrent} from './weather';
+import {localForecastDates,outlookFreshness,parseWeather,weatherCurrent} from './weather';
 const now=1800000000;
 const wind={layer:'wind',state:'fresh',observed_at:now-60,fetched_at:now,retry_after:60,message:null,stations:[{id:'S1',name:'Changi',lat:1.36,lon:103.99,speed_mps:2,from_deg:90}]};
 const radar={layer:'radar',state:'fresh',observed_at:now-300,fetched_at:now,retry_after:300,message:null,radar:{url:'https://dgs-backend-app-assets-production.s3.ap-southeast-1.amazonaws.com/test.png',west:103.34,south:.72,east:104.6,north:1.98,observed_at:now-300,expires_at:now+600}};
@@ -76,8 +76,8 @@ it('preserves outlook fields independently and validates the fixed airport and d
  expect(parseWeather({...outlook,location:{...outlook.location,lon:103}},'changi_outlook')).toBeNull();
 });
 it('advances tomorrow and the four following dates at Singapore midnight',()=>{
- expect(changiForecastDates(Date.parse('2026-11-30T15:59:59Z')/1000)).toEqual(['2026-12-01','2026-12-02','2026-12-03','2026-12-04','2026-12-05']);
- expect(changiForecastDates(Date.parse('2026-11-30T16:00:00Z')/1000)).toEqual(['2026-12-02','2026-12-03','2026-12-04','2026-12-05','2026-12-06']);
+ expect(localForecastDates(Date.parse('2026-11-30T15:59:59Z')/1000)).toEqual(['2026-12-01','2026-12-02','2026-12-03','2026-12-04','2026-12-05']);
+ expect(localForecastDates(Date.parse('2026-11-30T16:00:00Z')/1000)).toEqual(['2026-12-02','2026-12-03','2026-12-04','2026-12-05','2026-12-06']);
 });
 it('ages current model time and the forecast retrieval independently',()=>{
  const data=parseWeather(outlook,'changi_outlook');

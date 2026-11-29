@@ -17,6 +17,7 @@ interface Props {
   compact?: boolean;
   hidden?: boolean;
   regionName?:string;
+  airportCodes?:string;
   isChangi?:boolean;
   radius?:number;
   sources?: FeedStatus["sources"];
@@ -35,6 +36,7 @@ interface Props {
 export default function TrafficList(p: Props) {
   const [direction,setDirection]=useState("all");
   if (p.hidden) return null;
+  const regionalAirport=p.airportCodes!==undefined;
   const filtered = p.tracks.filter(
     (t) =>
       (p.isChangi===false || p.mode !== "live" || direction === "all" || changiIntent(t.latest,p.now) === direction) &&
@@ -64,15 +66,15 @@ export default function TrafficList(p: Props) {
     <section className="traffic-panel panel" aria-label="Aircraft list">
       <div className="traffic-title">
         <div>
-          <span className="eyebrow">{(p.regionName??"Singapore").toUpperCase()} AIRSPACE</span>
+          <span className="eyebrow">{(regionalAirport?'Malaysia':p.regionName??'Singapore').toUpperCase()} AIRSPACE</span>
           <h1>
-            {p.isChangi===false?p.regionName+" airspace":"Changi Observatory"}<span>↗</span>
+            {regionalAirport?p.regionName:p.isChangi===false?p.regionName+" airspace":"Changi Observatory"}{!regionalAirport&&<span>↗</span>}
           </h1>
         </div>
-        <span className="airport-code">{p.isChangi===false?"LIVE":"SIN"}</span>
+        {!regionalAirport&&<span className="airport-code">{p.isChangi===false?"LIVE":"SIN"}</span>}
       </div>
       <div className="region-line">
-        <span className="tiny-dot" /> {p.isChangi===false?"Regional coverage · not worldwide":"WSSS · Singapore Changi International"}
+        <span className="tiny-dot" /> {regionalAirport?[p.airportCodes,`${p.radius} km around this airport`].filter(Boolean).join(' · '):p.isChangi===false?"Regional coverage · not worldwide":"WSSS · Singapore Changi International"}
       </div>
       {!p.compact && summary}
       <div className="traffic-tools">
@@ -124,7 +126,7 @@ export default function TrafficList(p: Props) {
         {filtered.map((t) => {
           const o = t.latest,
             state = freshness(o.position_time, p.now),
-            route = routeFor(o,p.now), intent=p.isChangi===false?"unknown":changiIntent(o,p.now);
+            route = routeFor(o,p.now), intent=p.isChangi!==false&&p.mode==='live'?changiIntent(o,p.now):null;
           return (
             <button
               className={`flight-row ${p.selected === t.id ? "selected" : ""}`}
@@ -140,7 +142,7 @@ export default function TrafficList(p: Props) {
               </span>
               <span className="flight-identity">
                 <strong>{o.callsign ?? o.provider_id}</strong>
-                {p.mode === "live" && <small className={`route-intent ${intent}`}>{intentLabel[intent]}</small>}
+                {intent && <small className={`route-intent ${intent}`}>{intentLabel[intent]}</small>}
                 {p.mode === "live" && route && <small>Usual route · {route.origin_iata??route.origin} → {route.destination_iata??route.destination}</small>}
                 <small>
                   {o.aircraft_type ?? "Unknown type"} <i>·</i>{" "}

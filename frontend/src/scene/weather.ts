@@ -1,7 +1,8 @@
 import {ArcType, Cartesian3, Color, Credit, GeometryInstance, Material, Matrix4, PolylineGeometry, PolylineMaterialAppearance, Primitive, PrimitiveCollection, Rectangle, Resource, SingleTileImageryProvider, Transforms, type ImageryLayer, type Viewer} from 'cesium';
+import type {WeatherRegionId} from '../data/regions';
 import type {RadarFrame, WindPoint, WindStation} from '../data/weather';
 import {WIND_SPEED_STOPS} from '../data/windScale';
-import {buildWindField, rasterWindField, regionalWindBounds, windPaths} from './windField';
+import {buildWindField, rasterWindField, windPaths} from './windField';
 
 // Meteorological bearings describe where wind comes FROM. The arrow and pulse
 // travel away from that bearing over the glyph's fixed geographic length.
@@ -54,8 +55,8 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   return material;
 }`;
 
-export function addRegionalWindLayer(viewer:Viewer,points:WindPoint[],reducedMotion:boolean) {
-  const field=buildWindField(points);
+export function addRegionalWindLayer(viewer:Viewer,points:WindPoint[],reducedMotion:boolean,region?:WeatherRegionId) {
+  const field=buildWindField(points,region);
   const shade=field.cells.length?addWindShade(viewer,field):undefined;
   const instances=windPaths(field).flatMap((path,index)=>{
     const positions=path.map(({lon,lat})=>Cartesian3.fromDegrees(lon,lat,30));
@@ -135,7 +136,7 @@ function addWindShade(viewer:Viewer,field:ReturnType<typeof buildWindField>):Ima
   image.data.set(rasterWindField(field,size));
   context.putImageData(image,0,0);
   circularFootprint(context,true);
-  const {west,south,east,north}=regionalWindBounds;
+  const {west,south,east,north}=field.bounds;
   const provider=new SingleTileImageryProvider({url:canvas.toDataURL(),tileWidth:size,tileHeight:size,
     rectangle:Rectangle.fromDegrees(west,south,east,north)});
   // The three base maps keep their indices. Radar can already be at index 3.

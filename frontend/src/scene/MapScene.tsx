@@ -10,6 +10,7 @@ import {
   Credit,
   Cartographic,
   LabelStyle,
+  VerticalOrigin,
   Color,
   UrlTemplateImageryProvider,
   ImageryLayer,
@@ -37,7 +38,8 @@ import {modelFiles} from "../data/aircraftModels";
 import {addFollowEnvironment,satelliteBackdrop} from "./environment";
 import { DarkMapProvider } from "./imagery";
 import {addRegionalWindLayer,createRadarLayerController} from "./weather";
-import type {WindPoint,RadarFrame} from "../data/weather";
+import type {RegionalWindWeather,RadarFrame} from "../data/weather";
+import {airportCodes,type Region} from "../data/regions";
 import type { Journey } from "../journey/types";
 import { drawJourney, fitJourneyCamera, journeyPosition, markJourneyPoint } from "./journey";
 
@@ -51,13 +53,12 @@ function trackInView(rectangle: Rectangle, track: Track) {
 
 // Fit geographic bounds through Cesium's camera API so the shorter screen
 // dimension contains the region in both widescreen and portrait layouts.
-interface Region {lat:number;lon:number;radius:number;name:string}
 function regionExtent(region:Region){
  const latSpan=region.radius/111.195*1.08,lonSpan=latSpan/Math.cos(region.lat*Math.PI/180);
  return Rectangle.fromDegrees(region.lon-lonSpan,region.lat-latSpan,region.lon+lonSpan,region.lat+latSpan);
 }
 export type CameraAction = (
-  | { kind: "overview" | "north" | "in" | "out" | "runway" | "pin" | "place"; id?: string }
+  | { kind: "overview" | "north" | "in" | "out" | "runway" | "airport" | "pin" | "place"; id?: string }
   | { kind: "locate"; id: string }
 ) & { nonce: number };
 
@@ -131,7 +132,7 @@ function usableMapViewport(canvas: HTMLCanvasElement) {
 }
 
 interface Props {
-  windPoints:WindPoint[]|null;
+  wind:RegionalWindWeather|null;
   radarFrame:RadarFrame|null;
   radarOpacity:number;
   onRadarError:()=>void;
@@ -240,14 +241,14 @@ export default function MapScene(props: Props) {
   },[]);
   useEffect(()=>{
     const viewer=viewerRef.current;
-    if(!ready||!viewer||viewer.isDestroyed()||!props.windPoints)return;
-    const wind=addRegionalWindLayer(viewer,props.windPoints,reducedMotion);
+    if(!ready||!viewer||viewer.isDestroyed()||!props.wind)return;
+    const wind=addRegionalWindLayer(viewer,props.wind.points,reducedMotion,props.wind.region);
     windLayer.current=wind;
     return()=>{wind.destroy();windLayer.current=null;};
-  },[ready,props.windPoints,reducedMotion]);
+  },[ready,props.wind,reducedMotion]);
   useEffect(()=>{
     windLayer.current?.setRadarVisible(radarVisible);
-  },[ready,props.windPoints,reducedMotion,radarVisible]);
+  },[ready,props.wind,reducedMotion,radarVisible]);
   useEffect(()=>{
     const viewer=viewerRef.current;
     if(!ready||!viewer||viewer.isDestroyed())return;
@@ -379,11 +380,20 @@ export default function MapScene(props: Props) {
       );
       if (metrics) {
         metrics.ready = true;
+        const pixel = new Cartesian2(), intersection = new Cartesian3(), coordinates = new Cartographic();
         viewer.scene.postRender.addEventListener(() => {
           if (metrics.failed) return;
           const now = performance.now();
           metrics.lastRender = now;
           metrics.cameraHeight = viewer.camera.positionCartographic.height;
+          pixel.x = viewer.scene.canvas.clientWidth / 2;
+          pixel.y = viewer.scene.canvas.clientHeight / 2;
+          const ellipsoid = viewer.scene.globe.ellipsoid;
+          const target = viewer.camera.pickEllipsoid(pixel, ellipsoid, intersection);
+          if (target) {
+            Cartographic.fromCartesian(target, ellipsoid, coordinates);
+            metrics.cameraCenter = { lat: CMath.toDegrees(coordinates.latitude), lon: CMath.toDegrees(coordinates.longitude) };
+          } else delete metrics.cameraCenter;
           if (metrics.frames.length < 60000) metrics.frames.push(now);
           metrics.aircraftCount = layer.current?.entities.size ?? 0;
           const frame = layer.current?.followFrame;
@@ -503,11 +513,22 @@ export default function MapScene(props: Props) {
     v.entities.values.forEach((e) => {
       if (
         !layer.current?.entities.has(e.id) &&
-        e.id !== "selected-display-segment" && e.id !== "observer-pin"
+        e.id !== "selected-display-segment" && e.id !== "observer-pin" && e.id !== "regional-airport"
       )
         e.show = props.geometry&&!props.follow;
     });
   }, [props.geometry, props.airport, props.follow, ready]);
+  useEffect(()=>{
+    const v=viewerRef.current,airport=props.region.airport;
+    if(!v||!ready||!airport||props.follow)return;
+    const color=Color.fromCssColorString('#c5f68c');
+    const marker=v.entities.add({id:'regional-airport',position:Cartesian3.fromDegrees(airport.lon,airport.lat,2),
+      point:{pixelSize:12,color,outlineColor:Color.BLACK,outlineWidth:2,disableDepthTestDistance:Number.POSITIVE_INFINITY},
+      label:{text:[airport.name,airportCodes(airport)].filter(Boolean).join('\n'),font:'bold 13px sans-serif',fillColor:color,
+        showBackground:true,backgroundColor:new Color(.05,.10,.14,.9),verticalOrigin:VerticalOrigin.BOTTOM,
+        pixelOffset:new Cartesian2(0,-11),disableDepthTestDistance:Number.POSITIVE_INFINITY}});
+    return ()=>{if(!v.isDestroyed())v.entities.remove(marker)};
+  },[props.region.airport,props.follow,ready]);
   useEffect(()=>{
     const v=viewerRef.current;if(!v||!ready)return;
     v.entities.removeById('observer-pin');
@@ -568,6 +589,10 @@ export default function MapScene(props: Props) {
     }
     if(kind==='pin'&&props.observer){
       v.camera.flyTo({destination:Cartesian3.fromDegrees(props.observer.lon,props.observer.lat,15000),orientation:{heading:0,pitch:-Math.PI/2,roll:0},duration});return;
+    }
+    if(kind==='airport'&&props.region.airport){
+      const {lon,lat}=props.region.airport;
+      v.camera.flyTo({destination:Cartesian3.fromDegrees(lon,lat,18000),orientation:{heading:0,pitch:-Math.PI/2,roll:0},duration});return;
     }
     if (kind === "runway") {
       const f = props.airport?.runways.features.find(

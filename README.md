@@ -1,12 +1,14 @@
 # Changi Observatory
 
-Track aircraft around Singapore Changi on a Cesium map. Select a flight to inspect its last reported position, altitude, and trail, or follow it in 3D.
+Track aircraft around Singapore Changi, Tokyo or a Malaysian airport on a Cesium map. Select a flight to inspect its last reported position, altitude, and trail, or follow it in 3D.
 
 [Open the tracker](https://perryong.github.io/sg-real-time-flights/). Choose **Live** for received aircraft reports or **Demo** to explore 16 simulated flights.
 
 ![Quarter view of the Airbus A320-200 in the tracker's 3D follow mode](docs/evidence/a320-quarter.png)
 
 In **Demo**, select **SYN 103** and choose **Follow aircraft** to see the A320. The tracker scales and centers the mesh for the follow camera. [Airbus A320-200 by Airbus5717](https://sketchfab.com/3d-models/airbus-a320-200-7b8910d3cf824e6399c4ca75a31130ed) · [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)
+
+In the hosted **Live** view, choose **Malaysia** and search by airport name or code to see nearby aircraft, modelled wind and the airport’s five-day outlook. [Malaysian airport inventory](data/malaysia/SOURCES.md)
 
 ## Run locally
 

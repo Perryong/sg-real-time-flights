@@ -1,4 +1,3 @@
-import { COVERAGE_RADIUS_KM } from "./data/coverage";
 import { airportUrl, assetUrl, liveAvailable, httpFeedUrl } from "./data/hosting";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, lazy, Suspense } from "react";
 import {
@@ -30,7 +29,8 @@ import type { CameraAction } from "./scene/MapScene";
 const MapScene = lazy(() => import("./scene/MapScene"));
 import FollowPanel,{type FollowStyle} from "./components/FollowPanel";
 import {angleBetween,followSample,defaultFollowCamera,followElevationLimits} from "./data/follow";
-import {regions,type RegionId} from "./data/regions";
+import {airportCodes,defaultMalaysiaRegion,getRegion,regionChoices,type RegionChoice,type RegionId} from "./data/regions";
+import MalaysiaAirportPicker,{malaysiaAirportPickerId} from "./components/MalaysiaAirportPicker";
 import ObserverPanel, {type SkyAim} from "./components/ObserverPanel";
 import {isSingaporePin,relativeAircraft,type ObserverPin} from "./data/observer";
 import TrafficList from "./components/TrafficList";
@@ -60,16 +60,21 @@ const getCompactPanels = () => compactPanels.matches;
 
 export default function App() {
   const [region,setRegion]=useState<RegionId>("singapore");
+  const [airportPickerOpen,setAirportPickerOpen]=useState(false);
   const feed = useTraffic(region);
+  const activeRegion=getRegion(feed.mode==='live'?region:'singapore');
+  const malaysiaAirport=activeRegion.airport;
+  const regionChoice:RegionChoice=region==='singapore'||region==='tokyo'?region:'malaysia';
+  const weatherRegion=region==='tokyo'?'singapore':region;
   const [weather,setWeather]=useWeatherPreferences();
-  const weatherUnavailable=feed.mode!=='live'?'Weather is available in Live mode.':region!=='singapore'?'Weather covers Singapore only.':!liveAvailable?'Connect a live backend for weather.':null;
-  const wind=useWeatherLayer('wind_regional',weather.wind&&!weatherUnavailable);
-  const radar=useWeatherLayer('radar_wide',weather.radar&&!weatherUnavailable);
+  const weatherUnavailable=feed.mode!=='live'?'Weather is available in Live mode.':region==='tokyo'?'Weather is unavailable in Tokyo.':!liveAvailable?'Connect a live backend for weather.':null;
+  const radarEnabled=weather.radar&&!weatherUnavailable&&region==='singapore';
+  const wind=useWeatherLayer('wind_regional',weather.wind&&!weatherUnavailable,weatherRegion);
+  const radar=useWeatherLayer('radar_wide',radarEnabled);
   const weatherNow=Date.now()/1000;
   const regionalWind=wind.phase==='ready'&&wind.data.layer==='wind_regional'&&weatherCurrent(wind.data,weatherNow)?wind.data:null;
   const liveRadarFrame=radar.phase==='ready'&&radar.data.layer==='radar_wide'&&weatherCurrent(radar.data,weatherNow)?radar.data.radar:null;
-  const playback=useRadarPlayback(weather.radar&&!weatherUnavailable,liveRadarFrame,weatherNow);
-  const activeRegion=regions[feed.mode==='live'?region:'singapore'];
+  const playback=useRadarPlayback(radarEnabled,liveRadarFrame,weatherNow);
   const compact = useSyncExternalStore(subscribeToCompactPanels, getCompactPanels);
   const [activePanel, setActivePanel] = useState<MapPanel>(() => compact ? (liveAvailable ? "weather" : "collapsed") : "traffic");
   const trafficOpen = activePanel === "traffic";
@@ -223,9 +228,38 @@ export default function App() {
     if(mode!=="live")setRegion("singapore");
     feed.setMode(mode);
   };
+  const selectRegion = (id:RegionId) => {
+    completed.close();
+    previousSelection.current = null;
+    setSelected(null);
+    setFollow(false);
+    setPlacing(false);
+    setObserverOpen(false);
+    setAirportPickerOpen(false);
+    setView('overhead');
+    setQuery('');
+    setRegion(id);
+    setAction(previous=>({kind:'overview',nonce:previous.nonce+1}));
+  };
+  const regionPicker = (mobile:boolean) => (
+    <div className={mobile?'mobile-region-picker':'region-picker'}>
+      <select aria-label={mobile?'Map region':'Airspace region'} value={regionChoice} disabled={feed.mode!=='live'||!httpFeedUrl||follow}
+        onChange={event=>{
+          const choice=event.target.value as RegionChoice;
+          selectRegion(choice==='malaysia'?defaultMalaysiaRegion:choice);
+          if(choice==='malaysia')setAirportPickerOpen(true);
+        }}>
+        {Object.entries(regionChoices).map(([key,name])=><option key={key} value={key}>{name}{mobile?'':' airspace'}</option>)}
+      </select>
+      {malaysiaAirport&&!follow&&<button type="button" className="airport-picker-trigger" aria-label={`Choose Malaysia airport, ${malaysiaAirport.name}`} aria-haspopup="dialog"
+        aria-expanded={airportPickerOpen} aria-controls={airportPickerOpen?malaysiaAirportPickerId:undefined} onClick={()=>setAirportPickerOpen(true)}>
+        {malaysiaAirport.iata??malaysiaAirport.icao??'Airport'}<ChevronDown size={13} aria-hidden="true"/>
+      </button>}
+    </div>
+  );
   const camera = (kind: Exclude<CameraAction["kind"], "locate">, id?: string) => {
     setFollow(false);
-    if (kind === "overview" || kind === "place" || kind === "pin") setView("overhead");
+    if (kind === "overview" || kind === "place" || kind === "pin" || kind === "airport") setView("overhead");
     if (kind === "runway") {completed.close();setRegion("singapore");setSelected(null);setView("3d");}
     setAction((previous) => ({ kind, id, nonce: previous.nonce + 1 }));
   };
@@ -265,7 +299,7 @@ export default function App() {
         <div className="header-divider" />
         <div className="workspace-title">
           <Globe2 size={16} />
-          <label className="region-picker"><span className="sr-only">Airspace region</span><select aria-label="Airspace region" value={region} disabled={feed.mode!=='live'||!httpFeedUrl||follow} onChange={e=>{completed.close();setSelected(null);setFollow(false);setPlacing(false);setObserverOpen(false);setView("overhead");setRegion(e.target.value as RegionId)}}>{Object.entries(regions).map(([key,r])=><option key={key} value={key}>{r.name} airspace</option>)}</select></label>
+          {regionPicker(false)}
         </div>
         <div className="header-right">
           <span
@@ -279,7 +313,7 @@ export default function App() {
                 : "RECORDED — NOT LIVE"}
           </span>
           <time>
-            {formatTime(feed.now)}
+            {formatTime(feed.now, malaysiaAirport?'MYT':'SGT')}
             <small>
               {feed.mode === "live" ? "LOCAL TIME" : "SCENARIO TIME"}
             </small>
@@ -300,7 +334,7 @@ export default function App() {
             journeySelectedTime={journeyTime}
             journeyLocateRequest={journeyLocateRequest}
             journeyFitRequest={fitRequest.id === journey?.id ? fitRequest.nonce : undefined}
-            windPoints={regionalWind?.points??null}
+            wind={regionalWind}
             radarFrame={playback.frame}
             radarOpacity={weather.opacity}
             onRadarError={playback.onError}
@@ -310,11 +344,11 @@ export default function App() {
             onFollowOrbit={adjustFollowOrbit}
             followStyle={followStyle}
             onSatelliteUnavailable={()=>setFollowStyle("day")}
-            observer={observer}
+            observer={malaysiaAirport?null:observer}
             placing={placing}
             skyAim={skyAim}
             onPin={placePin}
-            airport={airport}
+            airport={malaysiaAirport?null:airport}
             tracks={tracks}
             selected={selected}
             follow={follow}
@@ -336,7 +370,8 @@ export default function App() {
         </Suspense>
         <div className="map-shade" />
         {follow && replay}
-        {!follow&&<select className="mobile-region-picker" aria-label="Map region" value={region} disabled={feed.mode!=='live'||!httpFeedUrl} onChange={e=>{completed.close();setSelected(null);setFollow(false);setObserverOpen(false);setPlacing(false);setView('overhead');setRegion(e.target.value as RegionId)}}>{Object.entries(regions).map(([key,r])=><option key={key} value={key}>{r.name}</option>)}</select>}
+        {!follow&&regionPicker(true)}
+        {airportPickerOpen&&region!=='singapore'&&region!=='tokyo'&&<MalaysiaAirportPicker active={region} onSelect={selectRegion} onDismiss={()=>setAirportPickerOpen(false)}/>}
         <nav className="rail" aria-label="Primary navigation">
           <button
             className={`rail-button ${trafficOpen && !observerOpen ? "active" : ""}`}
@@ -370,10 +405,10 @@ export default function App() {
           </button>}
           <button
             className="rail-button"
-            aria-label="Changi airport overview"
+            aria-label={malaysiaAirport?`Locate ${malaysiaAirport.name}`:'Changi airport overview'}
             onClick={() => {
-              camera("runway", airport?.runways.features[0]?.properties.name);
-              setView("3d");
+              if(malaysiaAirport)camera('airport');
+              else camera('runway',airport?.runways.features[0]?.properties.name);
             }}
           >
             <Map size={20} />
@@ -397,7 +432,7 @@ export default function App() {
               <Info size={20} />
               <span>About</span>
             </button>
-            <span className="rail-coordinate">1.36° N</span>
+            <span className="rail-coordinate">{Math.abs(activeRegion.lat).toFixed(2)}° {activeRegion.lat<0?'S':'N'}</span>
           </div>
         </nav>
         <div className="map-panel-drawer" data-panel={activePanel}>
@@ -450,6 +485,7 @@ export default function App() {
               hidden={!trafficOpen || observerOpen || follow}
               radius={activeRegion.radius}
               regionName={activeRegion.name}
+              airportCodes={malaysiaAirport?airportCodes(malaysiaAirport):undefined}
               isChangi={feed.mode!=='live'||region==='singapore'}
               sources={upstream?.sources}
               tracks={tracks}
@@ -474,6 +510,7 @@ export default function App() {
             onChange={setWeather}
             wind={wind}
             radar={radar}
+            region={weatherRegion}
             unavailable={weatherUnavailable}
             now={weatherNow}
             radarError={playback.imageError}
@@ -484,9 +521,9 @@ export default function App() {
         <div className="map-topline">
           <div className="map-breadcrumb">
             <span className="tiny-dot" />
-            <span>{activeRegion.name==='Singapore'?'SINGAPORE':activeRegion.name==='London'?'UNITED KINGDOM':'JAPAN'}</span>
+            <span>{activeRegion.country.toUpperCase()}</span>
             <span className="slash">/</span>
-            <strong>{activeRegion.name.toUpperCase()}</strong>
+            <strong>{(malaysiaAirport?(airportCodes(malaysiaAirport)||malaysiaAirport.name):activeRegion.name).toUpperCase()}</strong>
             <span className="region-badge">{activeRegion.radius} km</span>
           </div>
           <div className="mode-switch" aria-label="Data mode">
@@ -588,14 +625,14 @@ export default function App() {
                 <X size={15} />
               </button>
             </div>
-            <label>
+            {!malaysiaAirport&&<label>
               <input
                 type="checkbox"
                 checked={geometry}
                 onChange={(e) => setGeometry(e.target.checked)}
               />{" "}
               Airport geometry
-            </label>
+            </label>}
             <label>
               <input
                 type="checkbox"
@@ -604,6 +641,7 @@ export default function App() {
               />{" "}
               Selected aircraft trail
             </label>
+            {!malaysiaAirport&&<>
             <span className="eyebrow">RUNWAY VIEWS</span>
             {airport?.runways.features.map((r) => (
               <button
@@ -619,6 +657,7 @@ export default function App() {
               </button>
             ))}
             <p>Physical geometry only. Operational availability unknown.</p>
+            </>}
           </section>
         )}
         {completed.state && <CompletedFlightsPanel
@@ -654,7 +693,7 @@ export default function App() {
         {!mapReady && !mapError && (
           <div className="map-loading">
             <Radar size={28} />
-            <span>Preparing Singapore airspace…</span>
+            <span>Preparing {activeRegion.country} airspace…</span>
           </div>
         )}
         {(mapError || feed.error) && (
@@ -765,8 +804,9 @@ export default function App() {
       </footer>
       {sources && (
         <SourceDetails
-          isChangi={activeRegion.name==='Singapore'}
+          isChangi={region==='singapore'}
           airport={airport}
+          malaysiaAirport={malaysiaAirport}
           status={upstream}
           transport={feed.transport}
           onClose={() => setSources(false)}

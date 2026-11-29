@@ -13,13 +13,13 @@ import { freshness } from "../data/freshness";
 import { displayPosition } from "../data/display";
 export const titleCase = (s: string) =>
   s.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase());
-export const formatTime = (t: number | null) =>
+export const formatTime = (t: number | null, zone: 'SGT'|'MYT'='SGT') =>
   t === null
     ? "Unknown"
     : new Date(t * 1000).toLocaleTimeString("en-GB", {
-        timeZone: "Asia/Singapore",
+        timeZone: zone==='MYT'?'Asia/Kuala_Lumpur':'Asia/Singapore',
         hour12: false,
-      }) + " SGT";
+      }) + ` ${zone}`;
 interface Props {
   children?: React.ReactNode;
   track: Track;

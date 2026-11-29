@@ -2,29 +2,43 @@ import {useEffect,useRef,useState} from 'react';
 import {weatherUrl} from '../data/hosting';
 import {startWeatherPolling,type WeatherGate,type WeatherLoad} from '../data/weatherPolling';
 import {weatherCurrent,type WeatherLayer} from '../data/weather';
-export function useWeatherLayer(layer:WeatherLayer,enabled:boolean){
- const [state,setState]=useState<WeatherLoad>({phase:'off',message:''});
- const lastGood=useRef<Extract<WeatherLoad,{phase:'ready'}>|null>(null);
- const gate=useRef<WeatherGate>({notBefore:0});
+import type {WeatherRegionId} from '../data/regions';
+
+const loading:WeatherLoad={phase:'loading',message:'Loading weather…'};
+interface WeatherSession {
+ gate:WeatherGate;
+ state:WeatherLoad;
+ lastGood?:Extract<WeatherLoad,{phase:'ready'}>;
+}
+
+export function useWeatherLayer(layer:WeatherLayer,enabled:boolean,region:WeatherRegionId='singapore'){
+ const [latest,setLatest]=useState<{key:string;state:WeatherLoad}|null>(null);
+ const sessions=useRef(new Map<string,WeatherSession>());
+ const key=`${layer}:${region}`;
  useEffect(()=>{
   if(!enabled)return;
-  return startWeatherPolling(weatherUrl,layer,gate.current,next=>{
-   if(next.phase==='ready'&&(next.data.layer!=='changi_outlook'||next.data.fetched_at!==null))lastGood.current=next;
-   const cached=lastGood.current;
+  const session=sessions.current.get(key)??{gate:{notBefore:0},state:loading};
+  sessions.current.set(key,session);
+  return startWeatherPolling(weatherUrl,layer,session.gate,next=>{
+   const {gate,state:previous}=session;
+   if(next.phase==='ready'&&(next.data.layer!=='changi_outlook'||next.data.fetched_at!==null))session.lastGood=next;
+   const cached=session.lastGood;
    const outlookCache=cached?.data.layer==='changi_outlook'?cached.data:undefined;
-   setState(previous=>{
-    if(outlookCache&&next.phase==='error')return {...next,cached:outlookCache};
-    if(outlookCache&&next.phase==='ready'&&next.data.layer==='changi_outlook'&&next.data.fetched_at===null)
-     return {phase:'error',message:next.data.message??'Weather temporarily unavailable.',cached:outlookCache};
-    if(next.phase!=='loading')return next;
-    if(outlookCache&&previous.phase==='error')return previous;
-    if(gate.current.notBefore>Date.now()&&previous.phase==='error')return previous;
-    if(cached&&weatherCurrent(cached.data,Date.now()/1000))return cached;
-    return !gate.current.awaitingProvider&&gate.current.notBefore>Date.now()?{phase:'paused',message:'Waiting for the next scheduled weather check.'}:next;
-   });
-  });
- },[layer,enabled]);
- return enabled?state:{phase:'off' as const,message:''};
+   let state=next;
+   if(outlookCache&&next.phase==='error')state={...next,cached:outlookCache};
+   if(outlookCache&&next.phase==='ready'&&next.data.layer==='changi_outlook'&&next.data.fetched_at===null)
+    state={phase:'error',message:next.data.message??'Weather temporarily unavailable.',cached:outlookCache};
+   if(next.phase==='loading'){
+    const waiting=gate.notBefore>Date.now();
+    if(previous.phase==='error'&&(outlookCache||waiting))state=previous;
+    else if(cached&&weatherCurrent(cached.data,Date.now()/1000))state=cached;
+    else if(waiting&&!gate.awaitingProvider)state={phase:'paused',message:'Waiting for the next scheduled weather check.'};
+   }
+   session.state=state;
+   setLatest({key,state});
+  },region);
+ },[key,layer,enabled,region]);
+ return enabled?(latest?.key===key?latest.state:loading):{phase:'off' as const,message:''};
 }
 export function useWeatherPreferences(){
  const [preferences,setPreferences]=useState(()=>{

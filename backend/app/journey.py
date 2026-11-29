@@ -48,6 +48,14 @@ redis.call('EXPIRE', recent, window/1000+1)
 return 1
 """
 
+EXTEND_PAUSE = """
+local delay = tonumber(ARGV[1]) * 1000
+if redis.call('PTTL', KEYS[1]) < delay then
+    redis.call('SET', KEYS[1], '1', 'PX', delay)
+end
+return 1
+"""
+
 RELEASE = """
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
 return redis.call('DEL', KEYS[1])
@@ -133,7 +141,7 @@ class JourneyCache:
 
     async def pause(self, seconds):
         if self.redis is not None:
-            await self.redis.command('SET', self.budget_key + ':pause', '1', 'EX', seconds)
+            await self.redis.command('EVAL', EXTEND_PAUSE, 1, self.budget_key + ':pause', seconds)
         else:
             self.paused_until = max(self.paused_until, self.clock() + seconds)
 

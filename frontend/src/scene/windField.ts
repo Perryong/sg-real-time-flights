@@ -1,4 +1,4 @@
-import {regions} from '../data/regions';
+import {getRegion, type WeatherRegionId} from '../data/regions';
 import type {WindPoint} from '../data/weather';
 import {WIND_SPEED_STOPS} from '../data/windScale';
 
@@ -7,26 +7,29 @@ type Velocity = {east:number;north:number};
 type Corner = WindPoint & Velocity;
 type Bounds = {west:number;south:number;east:number;north:number};
 type Cell = Bounds & {row:number;column:number;corners:[Corner,Corner,Corner,Corner]};
-type WindField = {cells:Cell[];isolated:WindPoint[]};
+type WindField = ReturnType<typeof windFootprint> & {cells:Cell[];isolated:WindPoint[]};
 
-const center=regions.singapore;
 const radians=Math.PI/180;
 const earthRadius=6371;
-const angularRadius=center.radius/earthRadius;
-const centerCos=Math.cos(center.lat*radians);
-const longitudeSpan=Math.asin(Math.sin(angularRadius)/centerCos)/radians;
-const radiusHaversine=Math.sin(angularRadius/2)**2;
-export const regionalWindBounds:Bounds={
-  west:center.lon-longitudeSpan,south:center.lat-angularRadius/radians,
-  east:center.lon+longitudeSpan,north:center.lat+angularRadius/radians,
-};
 
-export function withinWindRegion(lon:number,lat:number):boolean {
-  return Math.sin((lat-center.lat)*radians/2)**2
-    +centerCos*Math.cos(lat*radians)*Math.sin((lon-center.lon)*radians/2)**2 <= radiusHaversine;
+function windFootprint(region:WeatherRegionId) {
+  const center=getRegion(region);
+  const angularRadius=center.radius/earthRadius;
+  const centerCos=Math.cos(center.lat*radians);
+  const longitudeSpan=Math.asin(Math.sin(angularRadius)/centerCos)/radians;
+  const radiusHaversine=Math.sin(angularRadius/2)**2;
+  const bounds:Bounds={
+    west:center.lon-longitudeSpan,south:center.lat-angularRadius/radians,
+    east:center.lon+longitudeSpan,north:center.lat+angularRadius/radians,
+  };
+  function contains(lon:number,lat:number) {
+    return Math.sin((lat-center.lat)*radians/2)**2
+      +centerCos*Math.cos(lat*radians)*Math.sin((lon-center.lon)*radians/2)**2 <= radiusHaversine;
+  }
+  return {bounds,contains};
 }
 
-export function buildWindField(points:readonly WindPoint[]):WindField {
+export function buildWindField(points:readonly WindPoint[],region:WeatherRegionId='singapore'):WindField {
   // The wind response contains only samples from its single model valid time.
   const grid=new Map<string,Corner>();
   for(const point of points){
@@ -48,7 +51,7 @@ export function buildWindField(points:readonly WindPoint[]):WindField {
     cells.push({row,column,corners,west:Math.min(...lons),east:Math.max(...lons),south:Math.min(...lats),north:Math.max(...lats)});
     for(const corner of corners) covered.add(corner.id);
   }
-  return {cells,isolated:points.filter(p=>!covered.has(p.id))};
+  return {...windFootprint(region),cells,isolated:points.filter(p=>!covered.has(p.id))};
 }
 
 function interpolate(sw:number,se:number,nw:number,ne:number,u:number,v:number):number {
@@ -79,7 +82,7 @@ function sampleCell(cell:Cell,lon:number,lat:number,out:Velocity):boolean {
 }
 
 export function sampleWind(field:WindField,lon:number,lat:number):Velocity|undefined {
-  if(!withinWindRegion(lon,lat)) return;
+  if(!field.contains(lon,lat)) return;
   const wind={east:0,north:0};
   for(const cell of field.cells){
     if(lon>=cell.west&&lon<=cell.east&&lat>=cell.south&&lat<=cell.north&&sampleCell(cell,lon,lat,wind)) return wind;
@@ -93,7 +96,7 @@ const palette=WIND_SPEED_STOPS.map(({speed,color})=>{
 
 export function rasterWindField(field:WindField,size:number):Uint8ClampedArray<ArrayBuffer> {
   const pixels=new Uint8ClampedArray(size*size*4);
-  const {west,south,east,north}=regionalWindBounds;
+  const {west,south,east,north}=field.bounds;
   const lonStep=(east-west)/size, latStep=(north-south)/size;
   const wind={east:0,north:0};
   const covered=new Set(field.cells.map(cell=>cell.corners[0].id));
@@ -111,7 +114,7 @@ export function rasterWindField(field:WindField,size:number):Uint8ClampedArray<A
       const lat=north-(y+.5)*latStep;
       for(let x=left;x<right;x++){
         const lon=west+(x+.5)*lonStep;
-        if(!withinWindRegion(lon,lat)||!sampleCell(cell,lon,lat,wind)) continue;
+        if(!field.contains(lon,lat)||!sampleCell(cell,lon,lat,wind)) continue;
         const speed=Math.min(10,Math.hypot(wind.east,wind.north));
         const upper=speed<=2?1:speed<=5?2:3;
         const a=palette[upper-1], b=palette[upper];
