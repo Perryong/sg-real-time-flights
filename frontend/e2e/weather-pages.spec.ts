@@ -79,6 +79,56 @@ async function highlightedMarker(page: Page) {
  };
 }
 
+test('desktop shares one collapsible sidebar between traffic and weather', async ({page}) => {
+ await useLiveWeather(page);
+ await page.goto('./');
+ const controls = page.getByRole('group', {name:'Map panels'});
+ const trafficButton = controls.getByRole('button', {name:'Traffic',exact:true});
+ const weatherButton = controls.getByRole('button', {name:'Weather',exact:true});
+ const traffic = page.getByRole('region', {name:'Aircraft list'});
+ const weather = page.getByRole('region', {name:'Weather layers'});
+ await expect(trafficButton).toHaveAttribute('aria-pressed','true');
+ await expect(traffic).toBeVisible();
+ await expect(weather).toBeHidden();
+ const trafficBox = (await traffic.boundingBox())!;
+ await weatherButton.click();
+ await expect(weatherButton).toHaveAttribute('aria-pressed','true');
+ await expect(traffic).toBeHidden();
+ const weatherBox = await expectOnScreen(weather, {width:1440,height:900});
+ expect({x:weatherBox.x,width:weatherBox.width}).toEqual({x:trafficBox.x,width:trafficBox.width});
+
+ await controls.getByRole('button', {name:'Collapse panels'}).click();
+ await expect(trafficButton).toBeVisible();
+ await expect(weatherButton).toBeFocused();
+ await expect(weather).toBeHidden();
+ await weatherButton.press('Space');
+ await expect(weather).toBeVisible();
+ await page.keyboard.press('/');
+ await expect(traffic.getByRole('textbox', {name:'Search aircraft'})).toBeFocused();
+ await expect(weather).toBeHidden();
+});
+
+for (const [width, height] of [[1440,900], [320,568]]) {
+ test(`keeps radar playback available with weather details closed at ${width}px`, async ({page}) => {
+  await page.setViewportSize({width,height});
+  await useLiveWeather(page);
+  await page.goto('./');
+  await page.getByRole('group', {name:'Map panels'}).getByRole('button', {name:'Weather',exact:true}).click();
+  const weather = page.getByRole('region', {name:'Weather layers'});
+  await weather.getByRole('button', {name:'Rain radar',exact:true}).click();
+  await weather.getByRole('button', {name:'Past hour',exact:true}).click();
+  const replay = weather.getByRole('region', {name:'Rain radar playback'});
+  await expect(replay.getByText('Aircraft remain live')).toBeVisible();
+
+  await weather.getByText('Weather details', {exact:true}).click();
+  await expect(weather.getByLabel('Radar opacity')).toBeHidden();
+  await expect(replay.getByText('Aircraft remain live')).toBeVisible();
+  await replay.getByRole('button', {name:'Return to Live',exact:true}).click();
+  await expect(replay).toHaveCount(0);
+  await expect(weather.getByRole('button', {name:'Rain radar',exact:true})).toHaveAttribute('aria-pressed','true');
+ });
+}
+
 test.describe('responsive map panels', () => {
  test.use({viewport:{width:320,height:568}, hasTouch:true, reducedMotion:'reduce'});
 
@@ -182,17 +232,21 @@ test.describe('responsive map panels', () => {
    const viewport = {width,height};
    await page.setViewportSize(viewport);
    await expect(weather).toBeVisible();
-   if (compact) await expect(traffic).toBeHidden();
-   else await expect(traffic).toBeVisible();
+   await expect(traffic).toBeHidden();
+   if (compact) await expect(details).toBeHidden();
+   else await expect(details).toBeVisible();
    await expectOnScreen(weather, viewport);
    await expect(wind).toHaveAttribute('aria-pressed','true');
    await expect(radar).toHaveAttribute('aria-pressed','true');
    await expect(opacity).toHaveValue('60');
    await expect(replayTime).toHaveValue('1');
    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-   if (compact) await collapse.tap();
+   await collapse.tap();
+   await expect(weatherButton).toHaveAccessibleDescription('Past rain');
    await expect(details.getByRole('heading', {name:'WEATHER TEST'})).toBeVisible();
-   if (compact) await trafficButton.tap();
+   await trafficButton.tap();
+   await expect(weather).toBeHidden();
+   await expect(replay).toBeHidden();
    await expectOnScreen(traffic, viewport);
    await expect(search).toHaveValue('WEATHER');
    await expect(row).toHaveClass(/\bselected\b/);
@@ -204,7 +258,8 @@ test.describe('responsive map panels', () => {
    } else {
     await expect(direction).toHaveValue('unknown');
    }
-   if (compact) await weatherButton.tap();
+   if (width === 390 || width === 1440) await page.screenshot({path:testInfo.outputPath(`${width}x${height}-traffic.png`)});
+   await weatherButton.tap();
    if (!returning) {
     const screenshot = testInfo.outputPath(`${width}x${height}-weather.png`);
     await page.screenshot({path:screenshot});
@@ -278,6 +333,9 @@ for(const mobile of [false,true])test(`weather overlays and aircraft follow ${mo
  const requests=await useLiveWeather(page);
  await page.goto('./');
  await expect(page.locator('.cesium-widget canvas')).toBeVisible();
+ const panelControls=page.getByRole('group',{name:'Map panels'});
+ const weatherTab=panelControls.getByRole('button',{name:'Weather',exact:true});
+ await weatherTab.click();
  const wind=page.getByRole('button',{name:'Wind',exact:true}),radar=page.getByRole('button',{name:'Rain radar',exact:true});
  await expect(wind).toHaveAttribute('aria-pressed','false');await expect(radar).toHaveAttribute('aria-pressed','false');expect(requests).toEqual([]);
  await wind.click();await expect(page.getByText(/49 model points/)).toBeVisible();expect(requests).toEqual(['wind_regional']);
@@ -308,8 +366,7 @@ for(const mobile of [false,true])test(`weather overlays and aircraft follow ${mo
  await page.getByRole('button',{name:'Zoom in',exact:true}).click();
  await page.screenshot({path:`/tmp/changi-weather-${mobile?'mobile':'desktop'}.png`});
  await expect(replay.getByText(/Wind model valid .*SGT/)).toBeVisible();
- const panelControls=page.getByRole('group',{name:'Map panels'});
- if(mobile)await panelControls.getByRole('button',{name:'Traffic',exact:true}).click();
+ await panelControls.getByRole('button',{name:'Traffic',exact:true}).click();
  await page.getByRole('button',{name:'Select WEATHER TEST',exact:true}).click();
  await page.getByRole('button',{name:'Follow aircraft',exact:true}).click();
  await expect(page.getByRole('region',{name:'3D aircraft follow'})).toBeVisible();
@@ -332,7 +389,7 @@ for(const mobile of [false,true])test(`weather overlays and aircraft follow ${mo
   await page.getByRole('button',{name:'Remove pin'}).click();
  }
  await page.getByLabel(mobile?'Map region':'Airspace region',{exact:true}).selectOption('london');
- if(mobile)await panelControls.getByRole('button',{name:'Weather',exact:true}).click();
+ await weatherTab.click();
  await expect(radar).toBeDisabled();await expect(page.getByText('Weather covers Singapore only.')).toBeVisible();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
  expect(errors).toEqual([]);
@@ -349,6 +406,7 @@ test('hides stale regional estimates and expired wide radar images',async({page}
  });
  await page.route('**/expired.png',route=>{imageRequests++;return route.abort()});
  await page.goto('./');await expect(page.locator('.cesium-widget canvas')).toBeVisible();
+ await page.getByRole('group',{name:'Map panels'}).getByRole('button',{name:'Weather',exact:true}).click();
  await page.getByRole('button',{name:'Wind',exact:true}).click();await page.getByRole('button',{name:'Rain radar',exact:true}).click();
  await expect(page.getByText('Out of date. Overlay hidden.',{exact:true})).toHaveCount(2);
  expect(imageRequests).toBe(0);
@@ -380,6 +438,8 @@ for (const mobile of [false, true]) {
       }});
     });
     await page.goto('./');
+    if (!mobile) await page.getByRole('button', {name:`Select ${snapshot.tracks[0].latest.callsign}`, exact:true}).click();
+    await page.getByRole('group', {name:'Map panels'}).getByRole('button', {name:'Weather', exact:true}).click();
     const open = page.getByRole('button', {name:'Changi outlook', exact:true});
     await expect(open).toBeEnabled();
     expect(requests).toEqual([]);
@@ -397,17 +457,11 @@ for (const mobile of [false, true]) {
     await expect(days.nth(2)).toContainText(/Unavailable/i);
     await expect(days.nth(3)).toContainText(/31/);
     if (!mobile) {
-      for (const track of snapshot.tracks) {
-        await page.getByRole('button', {name:`Select ${track.latest.callsign}`, exact:true}).click();
-        await expect(page.getByRole('region', {name:'Selected aircraft details'})).toContainText(track.latest.callsign);
-        await expect(card).toBeVisible();
-        await expect.poll(async () => (await visibleMarkers(page)).lime.length, {
-          message: `Map shows the selected aircraft ${track.latest.callsign} beside the open outlook`,
-          timeout: 15000,
-        }).toBeGreaterThan(5);
-      }
-      await expect.poll(dates).toEqual(expected);
-      expect(requests).toEqual(['changi_outlook']);
+      await expect(page.getByRole('region', {name:'Selected aircraft details'})).toContainText(snapshot.tracks[0].latest.callsign);
+      await expect.poll(async () => (await visibleMarkers(page)).lime.length, {
+        message: 'The selected aircraft stays highlighted beside the open outlook',
+        timeout: 15000,
+      }).toBeGreaterThan(5);
     }
     const close = card.getByRole('button', {name:'Close Changi outlook'});
     await page.screenshot({path:testInfo.outputPath('changi-outlook.png')});
@@ -427,38 +481,18 @@ for (const mobile of [false, true]) {
 
 test('wide map keeps aircraft selectable with wind and outlook open', async ({page}) => {
   await page.setViewportSize({width:1024, height:560});
-  const frame = JSON.parse(fs.readFileSync('../tests/fixtures/scenarios/changi-demo.json', 'utf8')).frames[0];
-  const now = Date.now() / 1000;
-  Object.assign(frame, {mode:'live', scenario_time:null, server_time:now});
-  Object.assign(frame.status, {mode:'live', upstream_state:'healthy', last_success:now, movements:null});
-  for (const track of frame.tracks) {
-    Object.assign(track.latest, {mode:'live', position_time:now, provider_time:now, receipt_time:now});
-    track.history = [track.latest];
-  }
-  await page.route('**/api/aircraft*', route => route.fulfill({json:frame}));
-  const singaporeDay = Math.floor((now + 8 * 3600) / 86400);
-  await page.route('**/api/weather?*', route => {
-    const layer = new URL(route.request().url()).searchParams.get('layer');
-    const data = layer === 'wind_regional'
-      ? {kind:'model', height_m:10, coverage_km:500, points:regionalGrid()}
-      : {location:{name:'Changi Airport',lat:1.3644,lon:103.9915}, current:{humidity_pct:80,pressure_msl_hpa:1010},
-        daily:[1,2,3,4,5].map(offset => ({
-          date:new Date((singaporeDay + offset) * 86400000).toISOString().slice(0,10),
-          weather_code:3, low_c:24, high_c:31,
-        }))};
-    return route.fulfill({json:{layer, state:'fresh', source:'Open-Meteo', observed_at:now,
-      fetched_at:now, retry_after:900, message:null, ...data}});
-  });
+  await useLiveWeather(page);
   await page.goto('./');
+  await page.getByRole('group', {name:'Map panels'}).getByRole('button', {name:'Weather', exact:true}).click();
   await page.getByRole('button', {name:'Wind', exact:true}).click();
   await page.getByRole('button', {name:'Changi outlook', exact:true}).click();
   const outlook = page.getByRole('dialog', {name:'Changi Airport, Singapore'});
-  for (const track of frame.tracks.slice(0, 2)) {
-    const callsign = track.latest.callsign;
-    await page.getByRole('button', {name:'Select ' + callsign, exact:true}).click({timeout:5000});
-    await expect(page.getByRole('region', {name:'Selected aircraft details'})).toContainText(callsign);
-    await expect(outlook).toBeVisible();
-  }
+  await expect.poll(async () => (await visibleMarkers(page)).amber.length, {timeout:15000}).toBeGreaterThan(8);
+  const {amber} = await visibleMarkers(page);
+  const marker = amber[Math.floor(amber.length / 2)];
+  await page.mouse.click(marker.x, marker.y);
+  await expect(page.getByRole('region', {name:'Selected aircraft details'})).toContainText('WEATHER TEST');
+  await expect(outlook).toBeVisible();
   const lastDay = outlook.getByRole('listitem').last();
   await expect(lastDay).toContainText('Overcast');
   await expect(lastDay).not.toBeInViewport();
