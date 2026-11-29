@@ -11,7 +11,7 @@ from .geocoding import router as geocoding_router
 from .weather import router as weather_router
 from .config import Settings, ROOT
 from .provider import AdsbFiProvider, FlyItalyProvider
-from .completed_journey import CompletedJourneyService, completed_journey_response
+from .completed_journey import CompletedJourneyService, completed_journey_response, usual_journey_response
 from .opensky import OpenSkyGroundProvider
 from .combined import CombinedProvider
 from .service import FeedService
@@ -66,6 +66,9 @@ def create_app(settings=None, provider=None, clock=time.time):
     @app.get('/api/journey/completed')
     async def completed_journey(request: Request):
         return await completed_journey_response(request, settings, getattr(app.state, 'completed_journey', None), clock)
+    @app.get('/api/journey/usual')
+    async def usual_journey(request: Request):
+        return await usual_journey_response(request, settings, getattr(app.state, 'completed_journey', None))
     @app.get('/api/airport')
     def airport(): return load_airport()
     @app.get('/api/fixtures/{name}')

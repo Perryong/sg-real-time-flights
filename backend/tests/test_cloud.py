@@ -126,9 +126,11 @@ async def test_hosted_completed_journeys_share_results_and_provider_rate_limit(m
     from backend.app.cloud import create_cloud_app
     from backend.app.config import Settings
     from backend.tests.test_completed_journey import PATH, flights, leg, trace
+    from backend.tests.test_usual_journey import PATH as USUAL_PATH
 
     today = datetime.now(timezone.utc).date()
     day = (today - timedelta(days=2)).isoformat()
+    earlier_day = (today - timedelta(days=3)).isoformat()
     start = int(datetime.fromisoformat(day + 'T05:00:00+00:00').timestamp())
     end = start + 3600
     provider_calls = []
@@ -145,8 +147,12 @@ async def test_hosted_completed_journeys_share_results_and_provider_rate_limit(m
         provider_calls.append(request.url.path)
         if '/history/' in request.url.path:
             return httpx.Response(200, json=trace(start, [0,1.36,104,0], [3600,21,130,33000]))
-        rows = [leg(day=day, first_seen=start, last_seen=end,
-            **{'from':{'airport':'WSSS', 'time':start}, 'to':{'airport':'RJAA', 'time':end}})] if request.url.path.endswith('SIA638') else []
+        if request.url.path.endswith('SIA638'):
+            await asyncio.sleep(.15)
+        rows = [leg(day=flight_day, first_seen=start+offset, last_seen=end+offset,
+            **{'from':{'airport':'WSSS', 'iata':'SIN', 'time':start+offset},
+               'to':{'airport':'RJAA', 'time':end+offset}})
+            for flight_day, offset in ((day, 0), (earlier_day, -86400))] if request.url.path.endswith('SIA638') else []
         payload = flights(*rows)
         payload['coverage'].update({'from':(today-timedelta(days=7)).isoformat(), 'to':(today-timedelta(days=1)).isoformat()})
         return httpx.Response(200, json=payload)
@@ -156,6 +162,13 @@ async def test_hosted_completed_journeys_share_results_and_provider_rate_limit(m
         lambda **kwargs: factory(transport=httpx.MockTransport(transport), **kwargs))
     settings = Settings(flyitaly_enabled=True, flyitaly_api_key=key)
     params = {'callsign':'SIA638', 'date':day}
+
+    async def usual_route():
+        async with factory(transport=httpx.ASGITransport(app=create_cloud_app(settings)), base_url='http://test') as client:
+            return (await client.get(USUAL_PATH, params={'callsign':'SIA638'})).json()
+
+    assert await asyncio.gather(usual_route(), usual_route()) == [
+        {'callsign':'SIA638', 'origin':'SIN', 'destination':'RJAA'}] * 2
     for _ in range(2):
         async with factory(transport=httpx.ASGITransport(app=create_cloud_app(settings)), base_url='http://test') as client:
             response = await client.get(PATH, params=params)

@@ -16,7 +16,7 @@ from .config import Settings
 from .contracts import Observation, SourceStatus, Track, Snapshot, PhaseEstimate, MovementSummary
 from .movements import day_bounds
 from .provider import AdsbFiProvider, FlyItalyProvider
-from .completed_journey import CompletedJourneyService, completed_journey_response
+from .completed_journey import CompletedJourneyService, completed_journey_response, usual_journey_response
 from .service import FeedService
 from .journey import JourneyCache, JourneyService, find_observation, journey_response
 
@@ -166,6 +166,13 @@ def create_cloud_app(settings=None):
         async with httpx.AsyncClient(follow_redirects=False) as client:
             service = CompletedJourneyService(client, config.flyitaly_api_key, redis=journey_redis(client))
             return await completed_journey_response(request, config, service)
+
+    @app.get('/api/journey/usual')
+    async def usual_journey(request: Request):
+        config = settings or Settings.from_env()
+        async with httpx.AsyncClient(follow_redirects=False) as client:
+            service = CompletedJourneyService(client, config.flyitaly_api_key, redis=journey_redis(client))
+            return await usual_journey_response(request, config, service)
 
     @app.get('/api/aircraft')
     async def aircraft(request:Request):
