@@ -1655,6 +1655,7 @@ input {
 .route-details > strong { font-size: 11px; }
 .route-details h3 { font: 17px var(--mono); margin-top: 9px; }
 .route-details p { color: #a5b9c3; font-size: 10px; line-height: 1.6; margin-top: 8px; }
+.route-details .flight-status-link { margin-top: 10px; white-space: normal; }
 @media (max-width: 800px) { .direction-controls label { align-items: flex-start; flex-direction: column; } .direction-controls select { width: 100%; max-width: none; } }
 
 .observer-panel { padding: 20px; gap: 14px; }
