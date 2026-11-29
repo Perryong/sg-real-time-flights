@@ -584,7 +584,13 @@ local minute = math.floor(now / 60)
 local viewer = KEYS[2] .. ':viewer:' .. ARGV[1] .. ':' .. minute
 local m = redis.call('INCR', viewer)
 if m == 1 then redis.call('EXPIRE', viewer, 120) end
-if m > 4 then return {'limited', '60'} end
+local layer = ARGV[8]
+if m > 5 or (m == 5 and layer == '') then return {'limited', '60'} end
+local rain_layers = viewer .. ':rain-layers'
+if layer == 'radar_wide' or layer == 'changi_rainfall' then
+  if redis.call('SADD', rain_layers, layer) == 1 then redis.call('EXPIRE', rain_layers, 120) end
+end
+if m == 5 and redis.call('SCARD', rain_layers) < 2 then return {'limited', '60'} end
 local global = KEYS[2] .. ':global:' .. minute
 local n = redis.call('INCR', global)
 if n == 1 then redis.call('EXPIRE', global, 120) end
@@ -670,11 +676,12 @@ class WeatherCache(RedisCache):
         token = uuid.uuid4().hex
         digest = hashlib.sha256((self.secret+viewer).encode()).hexdigest()[:24]
         wait_for_cold_refresh = self.layer in ('changi_outlook', 'changi_rainfall')
+        current_singapore_layer = self.layer if self.area == SINGAPORE_AREA and self.layer not in ('wind', 'radar') else ''
         result = await self.command('EVAL', CLAIM, 3, self.prefix, self.rate_prefix,
                                     self.rate_prefix + ':month:' + start.strftime('%Y-%m'),
                                     digest, token, int(start.timestamp()), int(end.timestamp()),
                                     max(300, INTERVAL[self.layer]), '1' if wait_for_cold_refresh else '0',
-                                    self.provider_units)
+                                    self.provider_units, current_singapore_layer)
         if not isinstance(result, list) or not result: raise CacheUnavailable()
         if result[0] == 'limited': raise WeatherLimited(int(result[1]))
         if result[0] == 'pending': raise WeatherPending()
