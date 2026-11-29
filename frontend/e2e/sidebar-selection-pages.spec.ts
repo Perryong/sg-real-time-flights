@@ -70,9 +70,16 @@ for (const [name, width, height] of [
         if (!(await traffic.isVisible())) await tapOrClick(showTraffic, mobile);
         await expect(traffic).toBeVisible();
       };
-      const selectedMarker = async () => {
-        await expect.poll(async () => (await visibleMarkers(page)).lime.length).toBeGreaterThan(8);
-        const { lime } = await visibleMarkers(page);
+      const selectedMarker = async (attachmentName?: string) => {
+        let lime: { x: number; y: number }[] = [];
+        await expect.poll(async () => {
+          const frame = await visibleMarkers(page);
+          lime = frame.lime;
+          if (attachmentName && lime.length > 8) {
+            await testInfo.attach(attachmentName, { body: frame.image, contentType: "image/png" });
+          }
+          return lime.length;
+        }).toBeGreaterThan(8);
         const minX = Math.min(...lime.map(({ x }) => x));
         const maxX = Math.max(...lime.map(({ x }) => x));
         expect(maxX - minX).toBeLessThan(42);
@@ -94,9 +101,7 @@ for (const [name, width, height] of [
       for (const callsign of callsigns) {
         await tapOrClick(row(callsign), mobile);
         await expect(details.getByRole("heading", { name: callsign })).toBeVisible();
-        const marker = await selectedMarker();
-        const screenshot = await page.screenshot({ path: testInfo.outputPath(callsign + ".png") });
-        await testInfo.attach(callsign, { body: screenshot, contentType: "image/png" });
+        const marker = await selectedMarker(callsign);
 
         // Clear the selection and pick the rendered aircraft at the same point.
         await tapOrClick(details.getByRole("button", { name: "Close aircraft details" }), mobile);
