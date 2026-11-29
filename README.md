@@ -25,5 +25,6 @@ Open [the local tracker](http://127.0.0.1:5177/) and choose **Demo**. The demo n
 
 Live positions come from ADSB.fi and, when enabled, FlyItalyADSB. Receiver coverage varies, especially on the ground. Route labels use historical callsign data. Runway geometry and flight phases are estimates. For exploration only. Do not use the tracker for navigation or operational decisions.
 
+- [Develop a feature with pstack](docs/tracker-reference.md#feature-development-with-pstack) explains how to preview a brief, request a PR, and run its checks locally.
 - [Tracker reference](docs/tracker-reference.md) covers provider terms, weather layers, hosting, tests, and troubleshooting.
 - [Map and data credits](assets/LICENSES.md) and [aircraft model credits](data/models/ATTRIBUTION.md) list sources, licenses, and modifications.

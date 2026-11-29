@@ -181,6 +181,14 @@ BENCH_CHANNEL=chrome node scripts/benchmark.mjs 300
 
 Measured locally: 100 synthetic aircraft averaged **59.47 actual rendered FPS** over five minutes in installed Chrome on Apple M5 Pro; ten ASGI clients received updates at **0.366 s p95**. These are configuration-specific synthetic measurements. The accelerated scenario soak does **not** establish two-hour wall-clock/browser reliability. Actual results and all unmet acceptance gates are listed in [release evidence](evidence/release.md). Vite reports a large Cesium chunk; the map is lazy-loaded so status and controls can load independently.
 
+## Feature development with pstack
+
+In GitHub Actions, open **Develop a feature with pstack**, select **Run workflow** on `main`, and enter a feature brief and an observable acceptance criterion. The default run produces a downloadable JSON preview containing the pinned pstack Feature playbook and the tracker verification instructions.
+
+To request a PR, install pstack for the Cursor account or team that runs the cloud agent, grant Cursor Cloud Agents access to this repository, set the repository Actions secret `CURSOR_API_KEY`, and select **Launch a Cursor Cloud Agent**. Launch uses your Cursor plan. Keep credentials out of both input fields.
+
+In Cursor you can also install pstack with `/add-plugin pstack`, run `/setup-pstack`, then use `/poteto-mode` with your brief and the `verify-changi` skill. With the project virtual environment active, the locked dependencies installed, Redis available and Playwright Chromium installed, run `sh scripts/verify-feature.sh` to reproduce the PR check.
+
 ## Source archive
 
 ```sh
