@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import {afterEach,expect,it,vi} from 'vitest';
-import {cleanup,fireEvent,render,screen,within} from '@testing-library/react';
+import {afterEach,beforeEach,expect,it,vi} from 'vitest';
+import {act,cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import WeatherControls from './WeatherControls';
 import type {RegionalWindWeather} from '../data/weather';
 import {useRadarPlayback} from '../hooks/useRadarPlayback';
-afterEach(cleanup);
+beforeEach(()=>vi.stubGlobal('fetch',vi.fn(async()=>new Response(null,{status:503}))));
+afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.useRealTimers()});
 const now=1800000000;
 const data:RegionalWindWeather={layer:'wind_regional',state:'fresh',observed_at:now-900,fetched_at:now,retry_after:900,message:null,kind:'model',source:'Open-Meteo',height_m:10,coverage_km:500,points:[{id:'grid-1',lat:3,lon:103,speed_mps:4,from_deg:30}]};
 const props={preferences:{wind:true,radar:true,opacity:.6},onChange:vi.fn(),wind:{phase:'ready' as const,data},radar:{phase:'error' as const,message:'Weather request limit reached. Retrying later.'},unavailable:null,now,radarError:false};
@@ -104,4 +105,74 @@ it('shows separate model status for each nationwide field and offers a return to
  expect(within(east).getByRole('status').textContent).toBe('Out of date. Overlay hidden.');
  fireEvent.click(screen.getByRole('button',{name:'Airport wind'}));
  expect(onToggle).toHaveBeenCalledOnce();
+});
+
+const measuredAt=now-120;
+const gaugePayload={layer:'changi_rainfall',state:'fresh',observed_at:measuredAt,fetched_at:now,retry_after:300,message:null,rainfall_mm:2.4};
+const gaugeName={name:'Changi rain gauge'};
+it.each([2.4,0])('shows %s mm from S24 with its measurement time even when radar imagery fails',async amount=>{
+ let finish!:(response:Response)=>void;
+ vi.stubGlobal('fetch',vi.fn(()=>new Promise<Response>(resolve=>{finish=resolve})));
+ const view=render(<WeatherControls {...props} radarError/>);
+ const gauge=within(screen.getByRole('region',gaugeName));
+ expect(gauge.getByText('Changi rain gauge · S24')).toBeTruthy();
+ expect(gauge.getByText('Loading rainfall…')).toBeTruthy();
+ await act(async()=>finish(Response.json({...gaugePayload,rainfall_mm:amount})));
+ expect(gauge.getByText(`${amount} mm in 5 min`)).toBeTruthy();
+ const time=gauge.getByText('15:58 SGT');
+ expect(time.getAttribute('datetime')).toBe(new Date(measuredAt*1000).toISOString());
+ expect(time.parentElement?.textContent).toBe('Measured 15:58 SGT');
+ expect(screen.getByText('Radar image unavailable. Waiting for the next frame.',{selector:'p[role="status"]'})).toBeTruthy();
+ view.rerender(<WeatherControls {...props} radarError now={measuredAt+601}/>);
+ expect(time.parentElement?.textContent).toBe('Measured 15:58 SGT · Delayed');
+ view.rerender(<WeatherControls {...props} radarError now={measuredAt+1801}/>);
+ expect(gauge.getByText('Rainfall unavailable.')).toBeTruthy();
+ expect(gauge.queryByText(`${amount} mm in 5 min`)).toBeNull();
+});
+
+it.each(['missing reading','request failure'])('shows unavailable rainfall for a %s',async reason=>{
+ const missing={...gaugePayload,state:'unavailable',observed_at:null,rainfall_mm:null};
+ vi.stubGlobal('fetch',vi.fn(async()=>reason==='missing reading'?Response.json(missing):new Response(null,{status:503})));
+ render(<WeatherControls {...props}/>);
+ const gauge=within(screen.getByRole('region',gaugeName));
+ expect(await gauge.findByText('Rainfall unavailable.')).toBeTruthy();
+ expect(gauge.queryByText(/mm in 5 min/)).toBeNull();
+});
+
+it('checks S24 only while the Singapore live radar detail is visible',async()=>{
+ vi.useFakeTimers();
+ vi.setSystemTime(now*1000);
+ const fetcher=vi.fn(async()=>Response.json(gaugePayload));
+ vi.stubGlobal('fetch',fetcher);
+ const view=render(<WeatherControls {...props} hidden/>);
+ view.rerender(<WeatherControls {...props} region="my-wmkj" rainViewerCoverage="covered"/>);
+ view.rerender(<WeatherControls {...props} unavailable="Weather is available in Live mode."/>);
+ view.rerender(<WeatherControls {...props} preferences={{...props.preferences,radar:false}}/>);
+ fireEvent.click(screen.getByText('Weather details'));
+ await act(()=>vi.advanceTimersByTimeAsync(0));
+ view.rerender(<WeatherControls {...props}/>);
+ expect(screen.queryByRole('region',gaugeName)).toBeNull();
+ expect(fetcher).not.toHaveBeenCalled();
+ fireEvent.click(screen.getByText('Weather details'));
+ await act(()=>vi.advanceTimersByTimeAsync(0));
+ expect(screen.getByRole('region',gaugeName)).toBeTruthy();
+ expect(fetcher).toHaveBeenCalledWith('/api/weather?layer=changi_rainfall',expect.any(Object));
+ fireEvent.click(screen.getByText('Weather details'));
+ await act(()=>vi.advanceTimersByTimeAsync(300000));
+ expect(screen.queryByRole('region',gaugeName)).toBeNull();
+ expect(fetcher).toHaveBeenCalledOnce();
+});
+
+it('hides the live gauge during past-hour radar playback',async()=>{
+ function LiveRadar(){
+  const playback=useRadarPlayback(true,null,now);
+  return <><WeatherControls {...props} playback={playback}/>
+   <button onClick={playback.returnLive}>Return to live</button></>;
+ }
+ render(<LiveRadar/>);
+ expect(screen.getByRole('region',gaugeName)).toBeTruthy();
+ fireEvent.click(screen.getByRole('button',{name:'Past hour'}));
+ expect(screen.queryByRole('region',gaugeName)).toBeNull();
+ fireEvent.click(screen.getByRole('button',{name:'Return to live'}));
+ await waitFor(()=>expect(screen.getByRole('region',gaugeName)).toBeTruthy());
 });

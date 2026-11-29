@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {localForecastDates,outlookFreshness,parseWeather,weatherCurrent} from './weather';
+import {localForecastDates,outlookFreshness,parseWeather,rainfallReading,weatherCurrent,type ChangiRainfallWeather} from './weather';
 const now=1800000000;
 const wind={layer:'wind',state:'fresh',observed_at:now-60,fetched_at:now,retry_after:60,message:null,stations:[{id:'S1',name:'Changi',lat:1.36,lon:103.99,speed_mps:2,from_deg:90}]};
 const radar={layer:'radar',state:'fresh',observed_at:now-300,fetched_at:now,retry_after:300,message:null,radar:{url:'https://dgs-backend-app-assets-production.s3.ap-southeast-1.amazonaws.com/test.png',west:103.34,south:.72,east:104.6,north:1.98,observed_at:now-300,expires_at:now+600}};
@@ -95,4 +95,29 @@ it('ages current model time and the forecast retrieval independently',()=>{
  expect(outlookFreshness(data,now+2701)).toEqual({current:'unavailable',forecast:'fresh'});
  expect(outlookFreshness(data,now+3501)).toEqual({current:'unavailable',forecast:'stale'});
  expect(outlookFreshness(data,now+21501)).toEqual({current:'unavailable',forecast:'unavailable'});
+});
+
+const rainfall:ChangiRainfallWeather={layer:'changi_rainfall',state:'fresh',observed_at:now,fetched_at:now,retry_after:300,message:null,rainfall_mm:0};
+it('parses measured zero and absence, and rejects invalid amounts, timestamps and regions',()=>{
+ expect(parseWeather(rainfall,'changi_rainfall')).toEqual(rainfall);
+ const missing={...rainfall,state:'unavailable',observed_at:null,rainfall_mm:null};
+ expect(parseWeather(missing,'changi_rainfall')).toEqual(missing);
+ for(const invalid of [-1,Infinity,NaN,'0',undefined]){
+  expect(parseWeather({...rainfall,rainfall_mm:invalid},'changi_rainfall')).toBeNull();
+ }
+ for(const invalid of [null,8.64e12+1]){
+  expect(parseWeather({...rainfall,observed_at:invalid},'changi_rainfall')).toBeNull();
+ }
+ expect(parseWeather({...rainfall,region:'my-wmkk'},'changi_rainfall','my-wmkk')).toBeNull();
+});
+it('classifies gauge age by the observation time through the fresh and delayed limits',()=>{
+ const reading={millimetres:0,observedAt:now,delayed:false};
+ expect(rainfallReading(rainfall,now-31)).toBeNull();
+ expect(rainfallReading(rainfall,now-30)).toEqual(reading);
+ expect(rainfallReading(rainfall,now+600)).toEqual(reading);
+ expect(rainfallReading(rainfall,now+601)).toEqual({...reading,delayed:true});
+ expect(rainfallReading(rainfall,now+1800)).toEqual({...reading,delayed:true});
+ expect(rainfallReading(rainfall,now+1801)).toBeNull();
+ expect(rainfallReading({...rainfall,state:'stale'},now)).toEqual({...reading,delayed:true});
+ expect(rainfallReading({...rainfall,state:'unavailable'},now)).toBeNull();
 });

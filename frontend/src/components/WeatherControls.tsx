@@ -2,7 +2,7 @@ import type {RadarPlayback} from '../hooks/useRadarPlayback';
 import {useEffect,useRef,useState} from 'react';
 import type {ReactNode} from 'react';
 import {Wind,CloudRain,CloudSun,Globe2,MapPin} from 'lucide-react';
-import {weatherCurrent} from '../data/weather';
+import {rainfallReading,weatherCurrent} from '../data/weather';
 import {rainViewerCadence,rainViewerRadiusKm,rainViewerUnavailable} from '../data/rainviewer';
 import {WIND_SPEED_STOPS} from '../data/windScale';
 import type {WeatherLoad} from '../data/weatherPolling';
@@ -26,9 +26,21 @@ function status(load:WeatherLoad,now:number,zone:Zone,imageError=false,displayed
  if(data.layer==='wind_regional')return `Model valid ${time(data.observed_at!,zone)} ${zone} · ${data.points.length} model ${data.points.length===1?'point':'points'}`;
  return `${data.layer==='wind'?`${data.stations.length} stations · `:''}${time(data.observed_at!,zone)} ${zone}`;
 }
+function ChangiRainfall({load,now}:{load:WeatherLoad;now:number}){
+ const reading=load.phase==='ready'&&load.data.layer==='changi_rainfall'?rainfallReading(load.data,now):null;
+ const message=load.phase==='loading'?'Loading rainfall…':load.phase==='paused'?'Waiting for rainfall update…':'Rainfall unavailable.';
+ return <section className="weather-rainfall" aria-label="Changi rain gauge">
+  <strong>Changi rain gauge · S24</strong>
+  <p aria-live="polite" aria-atomic="true">{reading?<>
+   <b>{reading.millimetres} mm in 5 min</b>
+   <span>Measured <time dateTime={new Date(reading.observedAt*1000).toISOString()}>{time(reading.observedAt,'SGT')} SGT</time>{reading.delayed&&' · Delayed'}</span>
+  </>:message}</p>
+ </section>;
+}
 export default function WeatherControls({id,hidden,compact=false,replayControls,preferences,onChange,wind,nationwideWind,onToggleNationwideWind,radar,unavailable,now,radarError,playback,region='singapore',rainViewerCoverage='checking'}:Props){
  const [opacity,setOpacity]=useState(preferences.opacity);
  const [outlookOpen,setOutlookOpen]=useState(false);
+ const [detailsOpen,setDetailsOpen]=useState(true);
  const outlookButton=useRef<HTMLButtonElement>(null);
  const center=getRegion(region);
  const malaysia=region!=='singapore';
@@ -45,12 +57,15 @@ export default function WeatherControls({id,hidden,compact=false,replayControls,
  const radarBlocked=malaysia&&rainViewerCoverage!=='covered';
  const coverageMessage=rainViewerCoverage==='outside'?'Outside radar coverage':rainViewerCoverage==='error'?rainViewerUnavailable:'Checking radar coverage…';
  const showRadar=preferences.radar&&!radarBlocked;
+ const enabled=preferences.wind||showRadar;
+ const showRainfall=showRadar&&!malaysia&&!unavailable&&!hidden&&detailsOpen&&!playback?.showHistoryBanner;
+ const rainfall=useWeatherLayer('changi_rainfall',showRainfall);
+ useEffect(()=>{if(!enabled||unavailable)setDetailsOpen(true)},[enabled,unavailable]);
  const at=playback?.displayedAt;
  const liveStatus=malaysia?(at!=null?<>
   <time dateTime={new Date(at*1000).toISOString()}>{time(at,zone)} {zone}</time>
   {now-at>rainViewerCadence*2&&' · Updates delayed'}
  </>:playback?.liveStatus):status(radar,now,zone,radarError,at);
- const enabled=preferences.wind||showRadar;
  const toggle=(layer:'wind'|'radar')=>onChange({...preferences,[layer]:!preferences[layer]});
  const commit=()=>onChange({...preferences,opacity});
  return <section id={id} className="weather-controls panel" aria-label="Weather layers" hidden={hidden}>
@@ -66,7 +81,7 @@ export default function WeatherControls({id,hidden,compact=false,replayControls,
   <div className="weather-panel-content">
    {showOutlook&&<AirportOutlook load={outlook} now={now} modal={compact} title={center.airport?.name??'Changi Airport, Singapore'} buttonLabel={outlookLabel} zone={zone} onDismiss={dismissOutlook}/>}
    {!unavailable&&radarBlocked&&<p className="weather-note" role="status">{coverageMessage}</p>}
-   {unavailable?<p className="weather-note">{unavailable}</p>:enabled&&<details className="weather-details" open>
+   {unavailable?<p className="weather-note">{unavailable}</p>:enabled&&<details className="weather-details" open={detailsOpen} onToggle={event=>setDetailsOpen(event.currentTarget.open)}>
     <summary>Weather details</summary>
     {preferences.wind&&<div className="weather-legend">
      <strong>Regional surface wind · 10 m</strong>
@@ -88,6 +103,7 @@ export default function WeatherControls({id,hidden,compact=false,replayControls,
     {showRadar&&<div className="weather-legend">
      <strong>Rain radar · {malaysia?rainViewerRadiusKm:480} km</strong>
      {!playback?.showHistoryBanner&&<p role="status">{liveStatus}</p>}
+     {showRainfall&&<ChangiRainfall load={rainfall} now={now}/>}
      {playback&&!playback.showHistoryBanner&&<button className="radar-history-open" onClick={playback.enter}>Past hour</button>}
      <div className={malaysia?'rain-scale rainviewer-scale':'rain-scale'}/><div className="rain-labels"><span>Light</span><span>Heavy</span></div>
      <label className="weather-opacity">Opacity <output>{Math.round(opacity*100)}%</output><input aria-label="Radar opacity" type="range" min="10" max="85" step="5" value={opacity*100} onChange={e=>setOpacity(Number(e.target.value)/100)} onPointerUp={commit} onKeyUp={commit} onBlur={commit}/></label>
