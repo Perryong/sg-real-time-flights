@@ -33,6 +33,72 @@ it('explains historical evidence and links to official boards',()=>{
  expect(screen.getByRole('link',{name:'Official Changi arrivals'}).getAttribute('href')).toBe('https://www.changiairport.com/en/fly/flight-information/arrivals.html');
  expect(screen.getByRole('link',{name:'Official Changi departures'})).toBeTruthy();
 });
+it.each([
+ ['2026-11-20T15:58:00Z','20 November 2026'],
+ ['2026-11-20T16:01:00Z','21 November 2026'],
+])('searches Google with the flight number and Singapore date of the position at %s', (positionTime, date)=>{
+ const t=inbound();
+ const received=Date.parse('2026-11-20T16:02:00Z')/1000;
+ t.latest.position_time=Date.parse(positionTime)/1000;
+ t.latest.receipt_time=received;
+ t.latest.route!.retrieved_at=received;
+ render(<AircraftDetails track={t} now={received} follow={false} onFollow={()=>{}} onClose={()=>{}} />);
+ const link=screen.getByRole('link',{name:'Check flight status on Google'});
+ const url=new URL(link.getAttribute('href')!);
+ expect(url.origin+url.pathname).toBe('https://www.google.com/search');
+ expect(url.searchParams.get('q')).toBe(`SQ214 flight status ${date}`);
+ expect(link.getAttribute('target')).toBe('_blank');
+ expect(link.getAttribute('rel')).toBe('noreferrer');
+ expect(screen.getByText(/Usual route · PER → SIN/)).toBeTruthy();
+});
+it.each([
+ ['TGW658','TR658'],
+ ['CEB809','5J809'],
+ ['U2123','U2123'],
+ ['N0123','N0123'],
+ ['xYz012','xYz012'],
+ ['SIA31A','SIA31A'],
+])('uses %s for a flight status search without route history', (callsign, flightNumber)=>{
+ const t=inbound();
+ Object.assign(t.latest,{callsign,route:null,position_time:null});
+ render(<AircraftDetails track={t} now={now} follow={false} isChangi={false} onFollow={()=>{}} onClose={()=>{}} />);
+ const link=screen.getByRole('link',{name:'Check flight status on Google'});
+ expect(new URL(link.getAttribute('href')!).searchParams.get('q')).toBe(`${flightNumber} flight status 20 November 2026`);
+ expect(screen.getByText(/No recent matching route evidence/)).toBeTruthy();
+});
+it.each([
+ {callsign:null},
+ {callsign:'  '},
+ {callsign:'9V-SGA'},
+ {callsign:'N8123',registration:'N8123'},
+ {callsign:'N12345',provider:'opensky',provider_id:'a061d9',registration:null},
+ {callsign:'N1234Z',provider:'opensky',provider_id:'a061d3',registration:null},
+ {callsign:'AB123C',provider_id:'ab123c'},
+ {callsign:'HELIPAD'},
+ {mode:'simulated'},
+ {mode:'recorded'},
+])('hides flight status search for %j', fields=>{
+ const t=inbound();
+ Object.assign(t.latest,fields);
+ render(<AircraftDetails track={t} now={now} follow={false} onFollow={()=>{}} onClose={()=>{}} />);
+ expect(screen.queryByRole('link',{name:'Check flight status on Google'})).toBeNull();
+});
+it('keeps an ambiguous airline code when matching route evidence is available',()=>{
+ const t=inbound();
+ Object.assign(t.latest,{callsign:'N8123',provider:'opensky',provider_id:'a061d9',registration:null});
+ t.latest.route!.callsign='N8123';
+ render(<AircraftDetails track={t} now={now} follow={false} onFollow={()=>{}} onClose={()=>{}} />);
+ const link=screen.getByRole('link',{name:'Check flight status on Google'});
+ expect(new URL(link.getAttribute('href')!).searchParams.get('q')).toBe('N8123 flight status 20 November 2026');
+ expect(screen.getByText(/Usual route · PER → SIN/)).toBeTruthy();
+});
+it('keeps an ambiguous airline code when the reported registration is different',()=>{
+ const t=inbound();
+ Object.assign(t.latest,{callsign:'N8123',registration:'N12345',route:null});
+ render(<AircraftDetails track={t} now={now} follow={false} onFollow={()=>{}} onClose={()=>{}} />);
+ const link=screen.getByRole('link',{name:'Check flight status on Google'});
+ expect(new URL(link.getAttribute('href')!).searchParams.get('q')).toBe('N8123 flight status 20 November 2026');
+});
 it('keeps foreign selected-aircraft details free of Changi inference and board links',()=>{
  render(<AircraftDetails track={inbound()} now={now} follow={false} isChangi={false} onFollow={()=>{}} onClose={()=>{}} />);
  expect(screen.queryByRole('link',{name:'Official Changi arrivals'})).toBeNull();
