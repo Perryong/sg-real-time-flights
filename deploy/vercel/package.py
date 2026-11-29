@@ -17,6 +17,9 @@ def export_public_source(source: Path, prefix: str) -> Path:
     airport = target / 'data/airport'
     airport.mkdir(parents=True)
     shutil.copy2(root / 'data/airport/runways.geojson', airport)
+    malaysia = target / 'data/malaysia'
+    malaysia.mkdir()
+    shutil.copy2(root / 'data/malaysia/airports.json', malaysia)
     return target
 
 
