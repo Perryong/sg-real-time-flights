@@ -4,7 +4,7 @@ const canvasSelector = ".cesium-widget canvas";
 
 export async function visibleMarkers(page: Page) {
   const image = await page.screenshot({ scale: "css" });
-  return page.evaluate(async ({ png, canvasSelector }) => {
+  const markers = await page.evaluate(async ({ png, canvasSelector }) => {
     const bitmap = await createImageBitmap(await (await fetch("data:image/png;base64," + png)).blob());
     const pixels = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;
     pixels.drawImage(bitmap, 0, 0);
@@ -25,4 +25,5 @@ export async function visibleMarkers(page: Page) {
     }
     return { lime, amber };
   }, { png: image.toString("base64"), canvasSelector });
+  return { ...markers, image };
 }
