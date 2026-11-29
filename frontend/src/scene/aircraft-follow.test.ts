@@ -21,24 +21,27 @@ it('keeps the followed model visible at cruise altitude and holds its last valid
  expect(entity.model!.show!.getValue(JulianDate.now())).toBe(false);
  layer.clear();
 });
-it('uses the representative mesh only for the followed airliner and recovers on failure',()=>{
+it('uses the same A320 for every reported type on the map and in Follow',()=>{
  const viewer={entities:new EntityCollection(),camera:{positionCartographic:{height:1000}},scene:{primitives:{add:(x:unknown)=>x,remove:()=>true}}};
- const layer=new AircraftLayer(viewer as never,()=>1000),t=track([1000]);t.latest.aircraft_type='A359';
- layer.update([t],t.id,true,false,t.id);
- const uri=()=>layer.entities.get(t.id)!.model!.uri!.getValue(JulianDate.now()).url;
- expect(uri()).toContain('airbus-a320-200.glb');
- layer.update([t],t.id,true,false,null);
- expect(uri()).toContain('airbus-a350-900.glb');
- layer.update([t],t.id,true,false,t.id);
- for (const code of ['B789','B77W','B777','A320','AT76',' a20n ']) {
-   t.latest.aircraft_type=code;
-   expect(uri()).toContain('airbus-a320-200.glb');
+ const layer=new AircraftLayer(viewer as never,()=>1000);
+ const tracks=['C172','A320','B77W','H145','AT76',null].map((type,index)=>{
+   const t=track([1000]);
+   t.id += index;
+   t.latest.aircraft_type=type;
+   return t;
+ });
+ for(const follow of [null,...tracks.map(t=>t.id)]) {
+   layer.update(tracks,follow,true,false,follow);
+   for(const t of tracks) {
+     const model=layer.entities.get(t.id)!.model!;
+     expect(model.uri!.getValue(JulianDate.now()).url).toContain('airbus-a320-200.glb');
+     expect(model.scale!.getValue(JulianDate.now())).toBe(1);
+   }
  }
- t.latest.aircraft_type='H145';
- expect(uri()).toContain('generic-aircraft.glb');
- t.latest.aircraft_type='B789';
- layer.unavailableModels.add('airbus-a320-200.glb');
- expect(uri()).toContain('generic-aircraft.glb');
+ layer.modelUnavailable('airbus-a320-200.glb');
+ for(const t of tracks) {
+   expect(layer.entities.get(t.id)!.model!.uri!.getValue(JulianDate.now()).url).toContain('generic-aircraft.glb');
+ }
  layer.clear();
 });
 it('switches the followed target to a marker when the generic model is unavailable',()=>{

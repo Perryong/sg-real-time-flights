@@ -103,7 +103,21 @@ for (const mobile of [false, true]) test(`follows and picks the rendered A320-20
   }
 });
 
-test('follows different reported airliners with the Sketchfab representative model', async ({page}, testInfo) => {
+test('follows a light plane and a widebody with the Sketchfab representative model', async ({page}, testInfo) => {
+  await page.route('**/data/changi-demo.json', async route => {
+    const response = await route.fetch();
+    const fixture = await response.json() as {frames: Snapshot[]};
+    for (const frame of fixture.frames) {
+      const track = frame.tracks.find(t => t.latest.callsign === 'SYN 102')!;
+      for (const observation of [track.latest, ...track.history]) observation.aircraft_type = 'C172';
+    }
+    await route.fulfill({response, json: fixture});
+  });
+  const renderedModels = new Set<string>();
+  page.on('response', response => {
+    if (response.ok() && response.url().endsWith('.glb') && response.request().resourceType() === 'xhr')
+      renderedModels.add(new URL(response.url()).pathname.split('/').pop()!);
+  });
   await page.goto('./');
   await page.getByRole('button', {name: 'Demo', exact: true}).click();
   await page.getByRole('button', {name: 'Pause playback'}).click();
@@ -111,20 +125,21 @@ test('follows different reported airliners with the Sketchfab representative mod
   await page.getByRole('button', {name: 'Follow aircraft', exact: true}).click();
   const panel = page.getByRole('region', {name: '3D aircraft follow'});
   const controls = panel.getByText('View controls', {exact: true});
-  await expect(panel.getByText(/B789 · A320 stand-in when available/)).toBeVisible();
+  await expect(panel.getByText(/C172 · A320 stand-in when available/)).toBeVisible();
   await controls.click();
   await expect(panel.getByText(/Model by Airbus5717/)).toBeVisible();
   await panel.getByLabel('Follow orbit', {exact:true}).fill('125');
   await panel.getByLabel('Follow elevation', {exact:true}).fill('15');
   await panel.getByLabel('Follow distance', {exact:true}).fill('110');
   await controls.click();
-  const path = testInfo.outputPath('representative-B789.png');
+  const path = testInfo.outputPath('representative-C172.png');
   await expect(async () => {
     await page.screenshot({path});
     await page.locator('.cesium-widget canvas').click();
     await expect(page.getByRole('region', {name: 'Selected aircraft details'}).getByRole('heading', {name:'SYN 102'})).toBeVisible({timeout:750});
   }).toPass({timeout:12000});
-  await testInfo.attach('Representative A320 for B789', {path, contentType:'image/png'});
+  expect([...renderedModels]).toEqual(['airbus-a320-200.glb']);
+  await testInfo.attach('Representative A320 for C172', {path, contentType:'image/png'});
   await page.getByRole('button', {name: 'Follow aircraft', exact:true}).click();
   await controls.click();
   await panel.getByLabel('Follow another aircraft').selectOption({label:'SYN 104'});
@@ -144,7 +159,7 @@ for(const genericFails of [false,true])test(`recovers from actual model request 
  await page.getByRole('button',{name:'Pause playback'}).click();
  await page.getByRole('button',{name:'Select SYN 101',exact:true}).click();
  await page.getByRole('button',{name:'Follow aircraft',exact:true}).click();
- await expect(page.getByText(genericFails?'Aircraft model unavailable; showing position markers.':'An aircraft-specific model is unavailable; using the generic model.')).toBeVisible({timeout:20000});
+ await expect(page.getByText(genericFails?'Aircraft model unavailable; showing position markers.':'A320 model unavailable; using the generic model.')).toBeVisible({timeout:20000});
  await expect.poll(()=>requests.get('generic-aircraft.glb')??0).toBeGreaterThan(1);
  const panel = page.getByRole('region',{name:'3D aircraft follow'});
  await expect(panel.getByText(/A320 stand-in when available/)).toBeVisible();

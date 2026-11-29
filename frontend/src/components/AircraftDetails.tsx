@@ -7,7 +7,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import type { Track } from "../data/types";
-import {aircraftModel} from "../data/aircraftModels";
+import {reportedAircraftName} from "../data/aircraftModels";
 import RouteDetails from "./RouteDetails";
 import { freshness } from "../data/freshness";
 import { displayPosition } from "../data/display";
@@ -70,7 +70,7 @@ export default function AircraftDetails({
         <div>
           <h2>{o.callsign ?? o.provider_id}</h2>
           <p>
-            {aircraftModel(o.aircraft_type).specific?aircraftModel(o.aircraft_type).name:o.aircraft_type??"Unknown type"} <span>·</span>{" "}
+            {reportedAircraftName(o.aircraft_type)} <span>·</span>{" "}
             {o.registration ?? "Unknown registration"}
           </p>
         </div>
@@ -79,7 +79,7 @@ export default function AircraftDetails({
       <RouteDetails observation={o} now={now} isChangi={isChangi} />
       <div className="aircraft-silhouette" aria-hidden="true">
         <Plane size={116} strokeWidth={0.8} />
-        <span>{aircraftModel(o.aircraft_type).specific?"TYPE-SPECIFIC MODEL":"GENERIC MODEL"} · ESTIMATED ATTITUDE</span>
+        <span>A320 DISPLAY MODEL · ESTIMATED ATTITUDE</span>
       </div>
       <div className="detail-tags">
         <span className={`badge ${o.mode === "live" ? "" : "amber"}`}>
