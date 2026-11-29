@@ -61,6 +61,9 @@ async function serveRegions(page: Page, {
         observed_at: observed, expires_at: observed + 3600,
       } } });
     }
+    if (layer === "changi_rainfall" && region === "singapore") {
+      return route.fulfill({ json: { ...core, observed_at: observed - 300, rainfall_mm: 0 } });
+    }
     if (layer === "wind_regional") {
       if (region === delayedWind?.region) await delayedWind.ready;
       const area = windAreas.find(area => area.id === region);
@@ -444,6 +447,8 @@ for (const device of ["desktop", "phone"] as const) {
       await expect(radar).toBeEnabled();
       await activate(radar);
       await expect(weather.getByText(malaysiaTime(latestFrameAt), { exact: true })).toBeVisible();
+      const gauge = weather.getByRole("region", { name: "Changi rain gauge" });
+      await expect(gauge).toBeHidden();
       await expectCredit(credit);
       const opacity = weather.getByRole("slider", { name: "Radar opacity" });
       await opacity.fill("80");
@@ -541,10 +546,12 @@ for (const device of ["desktop", "phone"] as const) {
         await page.screenshot({ path: info.outputPath(`${code.toLowerCase()}-outside-radar-coverage.png`) });
       }
 
+      expect(requests.filter(request => request.endsWith("/changi_rainfall"))).toEqual([]);
       await region.selectOption("singapore");
       await expect(credit).toHaveCount(0);
       await expect(weather.getByRole("link", { name: "MSS / NEA via data.gov.sg" })).toBeVisible();
-      await expect(weather.getByText(/^\d{2}:\d{2} SGT$/)).toBeVisible();
+      await expect(weather.getByRole("status").filter({ hasText: /^\d{2}:\d{2} SGT$/ })).toBeVisible();
+      await expect(gauge).toContainText("0 mm in 5 min");
       await expect(historyButton).toBeEnabled();
       await expect(opacity).toBeVisible();
       expect(requests).toContain("singapore/radar_wide");

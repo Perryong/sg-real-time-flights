@@ -1708,6 +1708,9 @@ input {
 .weather-legend{border-top:1px solid #34434a;padding:9px 0 6px;font-size:11px}
 .weather-legend strong{font-weight:600}.weather-legend p,.weather-note{font-size:10px;line-height:1.5;color:#bccbd3;margin:5px 0}.weather-note{padding:0 10px 6px}
 .weather-legend small{font-size:9px;color:var(--muted)}
+.weather-rainfall{margin:7px 0;padding:7px 8px;border-radius:5px;background:#23323c}
+.weather-rainfall p{display:flex;flex-wrap:wrap;gap:1px 10px;margin:2px 0 0;font-variant-numeric:tabular-nums}
+.weather-rainfall b{color:#eff5f3;font-weight:600}
 .weather-field-status{margin-top:7px}
 .weather-field-status b{font-weight:500}
 .weather-field-status p{margin:1px 0 5px}

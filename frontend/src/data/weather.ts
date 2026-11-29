@@ -1,6 +1,6 @@
 import {getRegion,getWindArea,type Region,type WeatherRegionId} from './regions';
 
-export type WeatherLayer = 'wind' | 'radar' | 'wind_regional' | 'radar_wide' | 'radar_history' | 'changi_outlook';
+export type WeatherLayer = 'wind' | 'radar' | 'wind_regional' | 'radar_wide' | 'radar_history' | 'changi_outlook' | 'changi_rainfall';
 export interface WeatherEnvelope {
  state:'fresh'|'stale'|'unavailable';
  /** Observation time for measured feeds; valid time for the explicitly modelled feed. */
@@ -15,6 +15,7 @@ export interface RegionalWindWeather extends WeatherEnvelope {layer:'wind_region
 export interface RadarWeather extends WeatherEnvelope {layer:'radar';radar:RadarFrame|null}
 export interface WideRadarWeather extends WeatherEnvelope {layer:'radar_wide';range_km:480;radar:RadarFrame|null}
 export interface RadarHistoryWeather extends WeatherEnvelope {layer:'radar_history';range_km:480;window_start:number;window_end:number;expected_frames:13;frames:RadarFrame[]}
+export interface ChangiRainfallWeather extends WeatherEnvelope {layer:'changi_rainfall';rainfall_mm:number|null}
 const changiAirport={name:'Changi Airport',lat:1.3644,lon:103.9915} as const;
 interface AirportForecastDay {date:string;weather_code:number|null;low_c:number|null;high_c:number|null}
 export interface AirportOutlookWeather extends WeatherEnvelope {
@@ -22,7 +23,7 @@ export interface AirportOutlookWeather extends WeatherEnvelope {
  current:{humidity_pct:number|null;pressure_msl_hpa:number|null};
  daily:AirportForecastDay[];
 }
-export type WeatherData = WindWeather | RegionalWindWeather | RadarWeather | WideRadarWeather | RadarHistoryWeather | AirportOutlookWeather;
+export type WeatherData = WindWeather | RegionalWindWeather | RadarWeather | WideRadarWeather | RadarHistoryWeather | AirportOutlookWeather | ChangiRainfallWeather;
 
 const record=(v:unknown):v is Record<string,unknown>=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const finite=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v);
@@ -63,12 +64,19 @@ export function localForecastDates(now:number):string[] {
  const localDay=Math.floor((now+8*3600)/86400);
  return Array.from({length:5},(_,index)=>new Date((localDay+index+1)*86400000).toISOString().slice(0,10));
 }
-function outlookAge(at:number|null,now:number,staleAfter:number,expireAfter:number):WeatherEnvelope['state'] {
+function weatherAge(at:number|null,now:number,staleAfter:number,expireAfter:number):WeatherEnvelope['state'] {
  if(at===null||at>now+30||now-at>expireAfter)return 'unavailable';
  return now-at>staleAfter?'stale':'fresh';
 }
 export function outlookFreshness(data:AirportOutlookWeather|undefined,now:number){
- return {current:outlookAge(data?.observed_at??null,now,1800,3600),forecast:outlookAge(data?.fetched_at??null,now,3600,21600)};
+ return {current:weatherAge(data?.observed_at??null,now,1800,3600),forecast:weatherAge(data?.fetched_at??null,now,3600,21600)};
+}
+export function rainfallReading(data:ChangiRainfallWeather,now:number){
+ const {rainfall_mm,observed_at,state}=data;
+ if(rainfall_mm===null||observed_at===null||state==='unavailable')return null;
+ const age=weatherAge(observed_at,now,600,1800);
+ if(age==='unavailable')return null;
+ return {millimetres:rainfall_mm,observedAt:observed_at,delayed:age==='stale'||state==='stale'};
 }
 function parsePoint(value:unknown):WindPoint|null {
  if(!record(value))return null;
@@ -107,6 +115,12 @@ export function parseWeather(value:unknown,layer:WeatherLayer,region:WeatherRegi
  if((state!=='fresh'&&state!=='stale'&&state!=='unavailable')||!timestamp(observed_at)||!timestamp(fetched_at)||!finite(retry_after)||retry_after<0||retry_after>86400||(message!==null&&typeof message!=='string'))return null;
  const envelope:WeatherEnvelope={state,observed_at,fetched_at,retry_after,message,...(value.region===region?{region}:{})};
  if(layer==='changi_outlook')return parseAirportOutlook(value,envelope,center);
+ if(layer==='changi_rainfall'){
+  const {rainfall_mm}=value;
+  if(region!=='singapore'||(observed_at!==null&&observed_at>8.64e12)||
+   (rainfall_mm!==null&&(!finite(rainfall_mm)||rainfall_mm<0||observed_at===null)))return null;
+  return {layer,...envelope,rainfall_mm};
+ }
  if(layer==='wind'){
   if(!Array.isArray(value.stations)||value.stations.length>256)return null;
   const stations:WindStation[]=[];
@@ -155,6 +169,7 @@ export function weatherCurrent(data:WeatherData,now:number):boolean {
   const freshness=outlookFreshness(data,now);
   return freshness.current!=='unavailable'||freshness.forecast!=='unavailable';
  }
+ if(data.layer==='changi_rainfall')return rainfallReading(data,now)!==null;
  const age=data.observed_at===null?Infinity:now-data.observed_at;
  const maxAge=data.layer==='wind'?600:data.layer==='wind_regional'?1800:900;
  if(data.state!=='fresh'||age< -30||age>maxAge)return false;

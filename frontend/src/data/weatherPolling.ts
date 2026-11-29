@@ -5,8 +5,9 @@ export interface WeatherGate {notBefore:number;awaitingProvider?:boolean}
 /** One bounded request per enabled layer; the gate survives toggle changes. */
 export function createWeatherPolling(base:string,layer:WeatherLayer,gate:WeatherGate,onState:(state:WeatherLoad)=>void,region:WeatherRegionId='singapore'){
  const outlook=layer==='changi_outlook';
+ const sharedLoading=outlook||layer==='changi_rainfall';
  const malaysiaWind=layer==='wind_regional'&&region!=='singapore';
- const outlookRecheck=15000;
+ const providerRecheck=15000;
  const interval=layer==='wind'?60000:layer==='wind_regional'||outlook?900000:300000;
  const loading:WeatherLoad={phase:'loading',message:'Loading weather…'};
  let enabled=false,disposed=false,pending=false,timer:ReturnType<typeof setTimeout>|undefined,controller:AbortController|undefined;
@@ -15,8 +16,8 @@ export function createWeatherPolling(base:string,layer:WeatherLayer,gate:Weather
  const poll=async()=>{
   if(!enabled||pending||hidden())return;
   if(Date.now()<gate.notBefore){schedule();return}
-  gate.notBefore=Date.now()+(outlook?outlookRecheck:interval);
-  if(outlook)gate.awaitingProvider=true;
+  gate.notBefore=Date.now()+(sharedLoading?providerRecheck:interval);
+  if(sharedLoading)gate.awaitingProvider=true;
   pending=true;const request=new AbortController();controller=request;
   const deadline=setTimeout(()=>request.abort('timeout'),15000);
   let delay=interval,awaitingProvider=false;
@@ -24,8 +25,8 @@ export function createWeatherPolling(base:string,layer:WeatherLayer,gate:Weather
    const query=new URLSearchParams({layer});
    if(region!=='singapore')query.set('region',region);
    const response=await fetch(`${base}?${query}`,{signal:request.signal,credentials:'omit',cache:'no-store'});
-   if(outlook&&response.status===202){
-    delay=outlookRecheck;awaitingProvider=true;
+   if(sharedLoading&&response.status===202){
+    delay=providerRecheck;awaitingProvider=true;
     return;
    }
    if(!response.ok){
@@ -46,7 +47,7 @@ export function createWeatherPolling(base:string,layer:WeatherLayer,gate:Weather
    clearTimeout(deadline);pending=false;
    if(request.signal.reason!=='hidden'&&request.signal.reason!=='disposed'){
     gate.notBefore=Date.now()+delay;
-    if(outlook)gate.awaitingProvider=awaitingProvider;
+    if(sharedLoading)gate.awaitingProvider=awaitingProvider;
     if(!disposed&&awaitingProvider)onState(loading);
    }
    schedule();

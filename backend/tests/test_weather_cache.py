@@ -203,7 +203,7 @@ def test_http_endpoint_shares_real_cache_and_accepts_only_fixed_upstreams(comman
 
 @pytest.fixture
 def regional_factory(command):
-    from backend.app.weather import WeatherCache, WeatherFeed
+    from backend.app.weather import SINGAPORE_AREA, WeatherCache, WeatherFeed
     from backend.tests.test_regional_weather import model_payload, wide_payload
     namespace = 'test:weather:regional:' + uuid.uuid4().hex
     requests = []
@@ -224,8 +224,8 @@ def regional_factory(command):
         else: data = wind_payload('degrees', 90) if request.url.path.endswith('wind-direction') else wind_payload()
         return httpx.Response(200, json=data)
     client = httpx.AsyncClient(transport=httpx.MockTransport(transport))
-    def make(layer='wind_regional'):
-        return WeatherFeed(WeatherCache(client, 'https://redis.example', 'test-secret', layer, prefix=namespace), client, clock=lambda: NOW)
+    def make(layer='wind_regional', area=SINGAPORE_AREA):
+        return WeatherFeed(WeatherCache(client, 'https://redis.example', 'test-secret', layer, area, prefix=namespace), client, clock=lambda: NOW)
     return make, requests, behavior, client
 
 
@@ -327,6 +327,57 @@ async def test_all_four_layers_share_monthly_and_viewer_limits(regional_factory,
         for layer in ('wind', 'radar', 'wind_regional', 'radar_wide'):
             with pytest.raises(WeatherLimited): await make(layer).snapshot('new')
         assert requests == []
+    finally: await client.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('rain_layers', 'fifth', 'region', 'admitted'), [
+    (('changi_rainfall', 'radar_wide'), 'radar_history', 'singapore', True),
+    (('radar_wide', 'changi_rainfall'), 'radar_history', 'singapore', True),
+    (('radar_wide', 'radar_history'), 'changi_rainfall', 'singapore', True),
+    (('changi_rainfall', 'radar_history'), 'radar_wide', 'singapore', True),
+    (('radar_wide', 'radar_wide'), 'radar_history', 'singapore', False),
+    (('changi_rainfall', 'changi_rainfall'), 'radar_history', 'singapore', False),
+    (('changi_rainfall', 'radar_wide'), 'radar', 'singapore', False),
+    (('changi_rainfall', 'radar_wide'), 'changi_outlook', 'my-wbkk', False),
+])
+async def test_live_singapore_radar_pair_allows_one_extra_viewer_request(regional_factory, command,
+                                                                       rain_layers, fifth, region, admitted):
+    from backend.app.weather import WeatherLimited, WeatherPending, weather_area
+    make, _, _, client = regional_factory
+
+    async def allowed(layer, region, viewer):
+        try:
+            await make(layer, weather_area(region, layer)).cache.claim(viewer)
+        except WeatherLimited:
+            return False
+        except WeatherPending:
+            pass
+        return True
+
+    try:
+        for viewer in ('one', 'two'):
+            minute = int(command('TIME')[0]) // 60
+            cache = make().cache
+            command('SET', f'{cache.rate_prefix}:global:{minute}', 14)
+            monthly_before = int(command('GET', cache.month_key) or 0)
+            first_four = [await allowed(layer, 'singapore', viewer)
+                          for layer in ('wind_regional', *rain_layers, 'changi_outlook')]
+            fifth_admitted = await allowed(fifth, region, viewer)
+            sixth_admitted = await allowed('radar_history', 'singapore', viewer)
+            if admitted:
+                twentieth = await allowed('radar_history', 'singapore', 'another viewer')
+                twenty_first = await allowed('radar_history', 'singapore', 'viewer beyond global limit')
+            if int(command('TIME')[0]) // 60 != minute:
+                continue
+            assert all(first_four)
+            assert (fifth_admitted, sixth_admitted) == (admitted, False)
+            requests = 8 if admitted else 6
+            assert int(command('GET', cache.month_key)) == monthly_before + requests * 32
+            if admitted:
+                assert twentieth and not twenty_first
+            break
+        else: pytest.fail('Could not exercise limits within one Redis minute')
     finally: await client.aclose()
 
 

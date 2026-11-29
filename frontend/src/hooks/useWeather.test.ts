@@ -56,6 +56,60 @@ it('checks the selected airport immediately without carrying over Changi outlook
  expect(fetcher.mock.calls[1][0]).toBe('/api/weather?layer=changi_outlook&region=my-wmkk');
  expect(hook.result.current).toEqual({phase:'error',message:'Weather temporarily unavailable.'});
 });
+it.each(['failed','unavailable'] as const)('waits for a new rainfall reading after a %s refresh',async refresh=>{
+ vi.useFakeTimers();vi.spyOn(document,'visibilityState','get').mockReturnValue('visible');
+ const now=Date.now()/1000;
+ const reading={layer:'changi_rainfall',state:'fresh',observed_at:now,fetched_at:now,retry_after:300,message:null,rainfall_mm:2.4};
+ const unavailable={...reading,state:'unavailable',observed_at:null,rainfall_mm:null};
+ let finish!:(response:Response)=>void;
+ const pending=new Promise<Response>(resolve=>{finish=resolve});
+ const fetcher=vi.fn()
+  .mockResolvedValueOnce(Response.json(reading))
+  .mockResolvedValueOnce(refresh==='failed'?new Response(null,{status:503}):Response.json(unavailable))
+  .mockReturnValueOnce(pending);
+ vi.stubGlobal('fetch',fetcher);
+ const hook=renderHook(({enabled})=>useWeatherLayer('changi_rainfall',enabled),{initialProps:{enabled:true}});
+ await act(()=>vi.advanceTimersByTimeAsync(0));
+ expect(hook.result.current).toMatchObject({phase:'ready',data:reading});
+ await act(()=>vi.advanceTimersByTimeAsync(300000));
+ expect(hook.result.current).toMatchObject(refresh==='failed'?{phase:'error'}:{phase:'ready',data:unavailable});
+ hook.rerender({enabled:false});
+ await act(()=>vi.advanceTimersByTimeAsync(300000));
+ expect(fetcher).toHaveBeenCalledTimes(2);
+ hook.rerender({enabled:true});
+ expect(fetcher).toHaveBeenCalledTimes(3);
+ expect(hook.result.current.phase).toBe('loading');
+ const recovered={...reading,observed_at:now+600,fetched_at:now+600,rainfall_mm:0};
+ await act(async()=>finish(Response.json(recovered)));
+ expect(hook.result.current).toMatchObject({phase:'ready',data:recovered});
+});
+it.each(['first load','retry after a failure'] as const)('rechecks a pending shared rainfall reading in 15 seconds during %s',async when=>{
+ vi.useFakeTimers();vi.spyOn(document,'visibilityState','get').mockReturnValue('visible');
+ const now=Date.now()/1000;
+ const reading={layer:'changi_rainfall',state:'fresh',observed_at:now,fetched_at:now,retry_after:300,message:null,rainfall_mm:2.4};
+ const pending={...reading,state:'unavailable',observed_at:null,fetched_at:null,rainfall_mm:null,retry_after:15};
+ const fetcher=vi.fn();
+ const retry=when==='retry after a failure';
+ if(retry)fetcher.mockResolvedValueOnce(new Response(null,{status:503}));
+ fetcher.mockResolvedValueOnce(Response.json(pending,{status:202,headers:{'Retry-After':'15'}}))
+  .mockResolvedValueOnce(Response.json(reading));
+ vi.stubGlobal('fetch',fetcher);
+ const hook=renderHook(()=>useWeatherLayer('changi_rainfall',true));
+ if(retry){
+  await act(()=>vi.advanceTimersByTimeAsync(0));
+  expect(hook.result.current.phase).toBe('error');
+  await act(()=>vi.advanceTimersByTimeAsync(300000));
+ }else await act(()=>vi.advanceTimersByTimeAsync(0));
+ expect(hook.result.current.phase).toBe('loading');
+ const requestCount=retry?2:1;
+ await act(()=>vi.advanceTimersByTimeAsync(14999));
+ expect(fetcher).toHaveBeenCalledTimes(requestCount);
+ await act(()=>vi.advanceTimersByTimeAsync(1));
+ expect(fetcher).toHaveBeenCalledTimes(requestCount+1);
+ expect(hook.result.current).toMatchObject({phase:'ready',data:reading});
+ await act(()=>vi.advanceTimersByTimeAsync(299999));
+ expect(fetcher).toHaveBeenCalledTimes(requestCount+1);
+});
 it.each(['my-east','my-wbgz'] as const)('retains Retry-After for %s wind received while closed and stops subsequent checks on exit',async region=>{
  vi.useFakeTimers();vi.spyOn(document,'visibilityState','get').mockReturnValue('visible');
  let resolveFirst!:(response:Response)=>void;
