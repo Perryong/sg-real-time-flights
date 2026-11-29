@@ -479,7 +479,17 @@ test('shows the Changi gauge only with Singapore live radar', {tag:['@hosted-wea
  ];
  const touch = info.project.name === 'webkit-touch';
  const activate = (control: Locator) => touch ? control.tap() : control.click();
+ const pollStep = 310_000;
+ const nextGaugePoll = async () => {
+  const [response] = await Promise.all([
+   page.waitForResponse(response => new URL(response.url()).searchParams.get('layer') === 'changi_rainfall'),
+   page.clock.fastForward(pollStep),
+  ]);
+  expect(response.status()).toBe(200);
+  expect(await response.finished()).toBeNull();
+ };
  let gaugeRequests = 0;
+ let liveRadar = radarFrame;
  await page.clock.install({time:new Date(start*1000)});
  const requests = await useLiveWeather(page, false, start);
  await page.route('**/api/weather?*', route => {
@@ -493,7 +503,7 @@ test('shows the Changi gauge only with Singapore live radar', {tag:['@hosted-wea
   const envelope = {layer, state:'fresh', observed_at:radarTime, fetched_at:radarTime, retry_after:300, message:null, range_km:480};
   if (layer === 'radar_wide') {
    requests.push(layer);
-   return route.fulfill({json:{...envelope, radar:radarFrame}});
+   return route.fulfill({json:{...envelope, observed_at:liveRadar.observed_at, fetched_at:liveRadar.observed_at, radar:liveRadar}});
   }
   if (layer === 'radar_history') {
    const historyFrame = {...radarFrame, url:radarFrame.url.replace('test.png','test-history.png'), observed_at:radarTime-600};
@@ -512,7 +522,8 @@ test('shows the Changi gauge only with Singapore live radar', {tag:['@hosted-wea
  const details = weather.getByText('Weather details',{exact:true});
 
  await expect(gauge).toBeHidden();
- await activate(weather.getByRole('button',{name:'Wind',exact:true}));
+ const wind = weather.getByRole('button',{name:'Wind',exact:true});
+ await activate(wind);
  await expect(weather.getByText(/49 model points/)).toBeVisible();
  expect(gaugeRequests).toBe(0);
  await activate(details);
@@ -520,6 +531,7 @@ test('shows the Changi gauge only with Singapore live radar', {tag:['@hosted-wea
  await expect.poll(() => requests).toContain('radar_wide');
  await expect(gauge).toBeHidden();
  expect(gaugeRequests).toBe(0);
+ await activate(wind);
  await activate(details);
  await expect(gauge).toContainText('0 mm in 5 min');
  await expect(gauge).toContainText('Measured 11:56 SGT');
@@ -531,26 +543,78 @@ test('shows the Changi gauge only with Singapore live radar', {tag:['@hosted-wea
  const replay = weather.getByRole('region',{name:'Rain radar playback'});
  await expect(replay.getByRole('status')).toContainText('11:45 SGT');
  await expect(gauge).toBeHidden();
- await page.clock.fastForward(301000);
+ await page.clock.fastForward(pollStep);
+ await expect.poll(() => requests.filter(layer => layer === 'radar_wide').length).toBe(2);
  expect(gaugeRequests).toBe(1);
  await activate(replay.getByRole('button',{name:'Return to Live',exact:true}));
  await expect(gauge).toContainText('1.4 mm in 5 min');
  await expect(gauge).toContainText('Measured 12:04 SGT');
  await expect(weather.getByRole('status').filter({hasText:/^11:55 SGT$/})).toBeVisible();
 
- await page.clock.fastForward(301000);
+ liveRadar = {...radarFrame, url:radarFrame.url.replace('test.png','test-next.png'), observed_at:start+300};
+ await nextGaugePoll();
  await expect(gauge).toContainText('0.8 mm in 5 min');
  await expect(gauge).toContainText('Measured 12:00 SGT');
  await expect(gauge).toContainText('Delayed');
- await page.clock.fastForward(301000);
+ await expect(weather.getByRole('status').filter({hasText:/^12:05 SGT$/})).toBeVisible();
+ await nextGaugePoll();
  await expect(gauge).toContainText('Rainfall unavailable.');
+ await expect(weather.getByRole('status').filter({hasText:/^12:05 SGT$/})).toBeVisible();
  await expect(gauge.locator('time')).toHaveCount(0);
 
  await activate(page.getByRole('button',{name:'Demo',exact:true}));
  await expect(weather.getByText('Weather is available in Live mode.')).toBeVisible();
  await expect(gauge).toBeHidden();
- await page.clock.fastForward(301000);
+ await page.clock.fastForward(pollStep);
  expect(gaugeRequests).toBe(4);
+});
+
+test('keeps the gauge independent of expired radar and clears it after a provider failure', {tag:'@hosted-weather'}, async ({page}) => {
+ const start = Date.parse('2026-11-29T04:00:00Z') / 1000;
+ const observedAt = start - 120;
+ const envelope = {fetched_at:start, retry_after:300, message:null};
+ let gaugeRequests = 0;
+ await page.clock.install({time:new Date(start*1000)});
+ await useLiveWeather(page, false, start);
+ await page.route('**/api/weather?*', route => {
+  const layer = new URL(route.request().url()).searchParams.get('layer');
+  if (layer === 'radar_wide') {
+   return route.fulfill({json:{
+    ...envelope, layer, state:'fresh', observed_at:observedAt, range_km:480,
+    radar:{url:'https://dgs-backend-app-assets-production.s3.ap-southeast-1.amazonaws.com/test.png',
+     west:99.638609, south:-2.967382, east:108.290871, north:5.657912, observed_at:observedAt, expires_at:start-1},
+   }});
+  }
+  if (layer === 'changi_rainfall') {
+   if (++gaugeRequests === 1) return route.fulfill({json:{...envelope, layer, state:'fresh', observed_at:observedAt, rainfall_mm:2.4}});
+   return route.fulfill({status:503, headers:{'Retry-After':'60'}, json:{
+    ...envelope, layer, state:'unavailable', observed_at:null, fetched_at:null, retry_after:60,
+    rainfall_mm:null, message:'Changi rainfall temporarily unavailable.',
+   }});
+  }
+  return route.fallback();
+ });
+ await page.goto('./');
+ await page.getByRole('group',{name:'Map panels'}).getByRole('button',{name:'Weather',exact:true}).click();
+ const weather = page.getByRole('region',{name:'Weather layers'});
+ const gauge = weather.getByRole('region',{name:'Changi rain gauge'});
+ await weather.getByRole('button',{name:'Rain radar',exact:true}).click();
+ await expect(weather.getByText('Out of date. Overlay hidden.',{exact:true})).toBeVisible();
+ await expect(gauge).toContainText('2.4 mm in 5 min');
+ await expect(gauge).toContainText('Measured 11:58 SGT');
+
+ await Promise.all([
+  page.waitForResponse(response => new URL(response.url()).searchParams.get('layer') === 'changi_rainfall' && response.status() === 503),
+  page.clock.fastForward(310_000),
+ ]);
+ await expect(gauge).toContainText('Rainfall unavailable.');
+ await expect(gauge.locator('time')).toHaveCount(0);
+ const details = weather.getByText('Weather details',{exact:true});
+ await details.click();
+ await expect(gauge).toBeHidden();
+ await details.click();
+ await expect(gauge).toContainText('Rainfall unavailable.');
+ expect(gaugeRequests).toBe(2);
 });
 
 test('hides stale regional estimates and expired wide radar images',async({page})=>{
