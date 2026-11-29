@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {Cartesian3, Cartographic, Event as CesiumEvent, ImageryLayerCollection, Math as CesiumMath, PrimitiveCollection, Resource, SingleTileImageryProvider} from 'cesium';
+import type {RainViewerFrame} from '../data/rainviewer';
 import type {RadarFrame, WindPoint, WindStation} from '../data/weather';
 import {createRadarLayerController, addRadarLayer, addRegionalWindLayer, addWindLayer} from './weather';
 
@@ -454,5 +455,64 @@ describe('radar playback controller',()=>{
     expect(viewer.imageryLayers.length).toBe(0);
     expect(ready).toHaveBeenLastCalledWith(null);
     controller.destroy();await network.finish(14);
+  });
+});
+
+describe('RainViewer imagery',()=>{
+  const senai:RainViewerFrame={source:'rainviewer',region:'my-wmkj',centerLat:1.64,
+    url:'https://tilecache.rainviewer.com/v2/radar/senai/512/6/1.640000/103.670000/2/1_0.png',
+    west:101.87,east:105.47,south:-.16,north:3.44,observed_at:100,expires_at:3700};
+  const bario:RainViewerFrame={...senai,region:'my-wbgz',centerLat:3.73,
+    url:'https://tilecache.rainviewer.com/v2/radar/bario/512/6/3.730000/115.480000/2/1_0.png',
+    west:113.68,east:117.28,south:1.93,north:5.53,observed_at:300};
+
+  function downloads() {
+    const requests:{signal:AbortSignal;respond:(response:Response)=>void}[]=[];
+    vi.spyOn(Resource.prototype,'fetchImage').mockResolvedValue(new Image(64,64));
+    vi.stubGlobal('fetch',(_url:string,{signal}:RequestInit)=>new Promise<Response>(respond=>{
+      requests.push({signal:signal!,respond});
+    }));
+    vi.stubGlobal('createImageBitmap',async()=>({width:512,height:512,close(){}}));
+    const finish=(index:number,status=200)=>requests[index]?.respond(new Response(null,{status,headers:{'content-type':'image/png'}}));
+    return {requests,finish};
+  }
+
+  it('clears the installed airport image at once when another airport starts loading',async()=>{
+    const viewer=setup(),network=downloads(),ready=vi.fn(),error=vi.fn();
+    const controller=createRadarLayerController(viewer as never);
+    controller.show(senai,.5,ready,error);
+    expect(ready).not.toHaveBeenCalled();
+    network.finish(0);
+    await vi.waitFor(()=>expect(ready).toHaveBeenLastCalledWith(100));
+    const old=viewer.imageryLayers.get(0);
+    expect(old.imageryProvider.credit).toBeUndefined();
+    controller.show({...senai,url:senai.url.replace('/senai/','/next/'),observed_at:200},.6,ready,error);
+    expect(viewer.imageryLayers.get(0)).toBe(old);
+    controller.show(bario,.6,ready,error);
+    expect(viewer.imageryLayers.length).toBe(0);
+    expect(ready).toHaveBeenLastCalledWith(null);
+    expect(network.requests[1].signal.aborted).toBe(true);
+    network.finish(2);network.finish(1);
+    await vi.waitFor(()=>expect(ready.mock.calls).toEqual([[100],[null],[300]]));
+    const loaded=viewer.imageryLayers.get(0).imageryProvider;
+    expect(CesiumMath.toDegrees(loaded.rectangle!.west)).toBeCloseTo(113.68);
+    expect(CesiumMath.toDegrees(loaded.rectangle!.north)).toBeCloseTo(5.53);
+    expect(error).not.toHaveBeenCalled();
+    controller.destroy();
+  });
+
+  it('reports a missing RainViewer image without clearing the last installed image',async()=>{
+    const viewer=setup(),network=downloads(),ready=vi.fn(),error=vi.fn();
+    const controller=createRadarLayerController(viewer as never);
+    controller.show(senai,.5,ready,error);
+    network.finish(0);
+    await vi.waitFor(()=>expect(ready).toHaveBeenLastCalledWith(100));
+    const old=viewer.imageryLayers.get(0);
+    controller.show({...senai,url:senai.url.replace('/senai/','/missing/'),observed_at:200},.5,ready,error);
+    network.finish(1,404);
+    await vi.waitFor(()=>expect(error).toHaveBeenCalledWith('missing'));
+    expect(viewer.imageryLayers.get(0)).toBe(old);
+    expect(ready.mock.calls).toEqual([[100]]);
+    controller.destroy();
   });
 });

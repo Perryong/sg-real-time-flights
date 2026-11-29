@@ -157,9 +157,10 @@ export default function SourceDetails({
         </div>
         {malaysiaAirport?<div className="source-card">
           <h3>Malaysia weather</h3>
-          <p>Open-Meteo provides wind-model estimates at 10 m within 200 km of the airport, plus humidity, pressure and the next five days at the airport. Rain radar is unavailable in Malaysia.</p>
+          <p>Open-Meteo provides wind-model estimates at 10 m within 200 km of the airport, plus humidity, pressure and the next five days at the airport. RainViewer provides radar composites where it has coverage. The displayed time belongs to the composite and can differ from individual radar scans.</p>
           <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo</a>
           <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">Weather data: CC BY 4.0</a>
+          <a href="https://www.rainviewer.com/api/weather-maps-api.html" target="_blank" rel="noreferrer">RainViewer radar and coverage</a>
         </div>:<div className="source-card">
           <h3>Singapore weather</h3>
           <p>Regional surface winds within 500 km use Open-Meteo weather-model estimates at 10 m height. Arrows point downwind at model samples; they are not measured station readings or aircraft-altitude winds. The displayed wind time is the model valid time. Rain uses the 480 km Meteorological Service Singapore / NEA radar through data.gov.sg, placed approximately using the provider's geographic bounds. Radar coverage does not extend to the full 500 km aircraft radius. Old or expired observations are hidden; missing readings do not mean calm or dry weather. Shared caching and request limits may pause updates.</p>

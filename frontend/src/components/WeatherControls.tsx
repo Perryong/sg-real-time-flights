@@ -1,27 +1,30 @@
 import type {RadarPlayback} from '../hooks/useRadarPlayback';
-import {replayStatus} from './RadarReplayControls';
 import {useEffect,useRef,useState} from 'react';
 import type {ReactNode} from 'react';
 import {Wind,CloudRain,CloudSun} from 'lucide-react';
 import {weatherCurrent} from '../data/weather';
+import {rainViewerCadence,rainViewerRadiusKm,rainViewerUnavailable} from '../data/rainviewer';
 import {WIND_SPEED_STOPS} from '../data/windScale';
 import type {WeatherLoad} from '../data/weatherPolling';
 import {getRegion,type WeatherRegionId} from '../data/regions';
 import {useWeatherLayer} from '../hooks/useWeather';
+import type {RainViewerCoverage} from '../hooks/useRainViewer';
 import AirportOutlook,{airportOutlookId} from './AirportOutlook';
 interface Preferences {wind:boolean;radar:boolean;opacity:number}
-interface Props {id?:string;hidden?:boolean;compact?:boolean;replayControls?:ReactNode;playback?:RadarPlayback;preferences:Preferences;onChange:(p:Preferences)=>void;wind:WeatherLoad;radar:WeatherLoad;unavailable:string|null;now:number;radarError:boolean;region?:WeatherRegionId}
-const timeFormat=new Intl.DateTimeFormat('en-SG',{timeZone:'Asia/Singapore',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
-const time=(at:number)=>timeFormat.format(new Date(at*1000));
-function status(load:WeatherLoad,now:number,zone:string,imageError=false){
+interface Props {id?:string;hidden?:boolean;compact?:boolean;replayControls?:ReactNode;playback?:RadarPlayback;preferences:Preferences;onChange:(p:Preferences)=>void;wind:WeatherLoad;radar:WeatherLoad;unavailable:string|null;now:number;radarError:boolean;region?:WeatherRegionId;rainViewerCoverage?:RainViewerCoverage}
+const timeFormat=(timeZone:string)=>new Intl.DateTimeFormat('en-SG',{timeZone,hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+const localTime={SGT:timeFormat('Asia/Singapore'),MYT:timeFormat('Asia/Kuala_Lumpur')};
+type Zone=keyof typeof localTime;
+const time=(at:number,zone:Zone)=>localTime[zone].format(new Date(at*1000));
+function status(load:WeatherLoad,now:number,zone:Zone,imageError=false){
  if(imageError)return 'Radar image unavailable. Waiting for the next frame.';
  if(load.phase!=='ready')return load.message;
  const data=load.data;
  if(!weatherCurrent(data,now))return data.message??(data.state==='unavailable'?'Weather unavailable.':data.layer==='wind_regional'&&!data.points.length?'No regional wind estimates.':data.layer==='wind'&&!data.stations.length?'No reporting stations.':'Out of date. Overlay hidden.');
- if(data.layer==='wind_regional')return `Model valid ${time(data.observed_at!)} ${zone} · ${data.points.length} model ${data.points.length===1?'point':'points'}`;
- return `${data.layer==='wind'?`${data.stations.length} stations · `:''}${time(data.observed_at!)} ${zone}`;
+ if(data.layer==='wind_regional')return `Model valid ${time(data.observed_at!,zone)} ${zone} · ${data.points.length} model ${data.points.length===1?'point':'points'}`;
+ return `${data.layer==='wind'?`${data.stations.length} stations · `:''}${time(data.observed_at!,zone)} ${zone}`;
 }
-export default function WeatherControls({id,hidden,compact=false,replayControls,preferences,onChange,wind,radar,unavailable,now,radarError,playback,region='singapore'}:Props){
+export default function WeatherControls({id,hidden,compact=false,replayControls,preferences,onChange,wind,radar,unavailable,now,radarError,playback,region='singapore',rainViewerCoverage='checking'}:Props){
  const [opacity,setOpacity]=useState(preferences.opacity);
  const [outlookOpen,setOutlookOpen]=useState(false);
  const outlookButton=useRef<HTMLButtonElement>(null);
@@ -36,19 +39,26 @@ export default function WeatherControls({id,hidden,compact=false,replayControls,
   setOutlookOpen(false);
   outlookButton.current?.focus();
  };
- const showRadar=preferences.radar&&!malaysia;
+ const radarBlocked=malaysia&&rainViewerCoverage!=='covered';
+ const coverageMessage=rainViewerCoverage==='outside'?'Outside radar coverage':rainViewerCoverage==='error'?rainViewerUnavailable:'Checking radar coverage…';
+ const showRadar=preferences.radar&&!radarBlocked;
+ const at=playback?.displayedAt;
+ const liveStatus=malaysia?(at!=null?<>
+  <time dateTime={new Date(at*1000).toISOString()}>{time(at,zone)} {zone}</time>
+  {now-at>rainViewerCadence*2&&' · Updates delayed'}
+ </>:playback?.liveStatus):status(radar,now,zone,radarError);
  const enabled=preferences.wind||showRadar;
  const toggle=(layer:'wind'|'radar')=>onChange({...preferences,[layer]:!preferences[layer]});
  const commit=()=>onChange({...preferences,opacity});
  return <section id={id} className="weather-controls panel" aria-label="Weather layers" hidden={hidden}>
   <div className="weather-buttons">
    <button aria-pressed={preferences.wind} disabled={!!unavailable} onClick={()=>toggle('wind')}><Wind size={15}/><span>Wind</span></button>
-   <button aria-pressed={showRadar} disabled={!!unavailable||malaysia} onClick={()=>toggle('radar')}><CloudRain size={15}/><span>Rain radar</span></button>
+   <button aria-pressed={showRadar} disabled={!!unavailable||radarBlocked} onClick={()=>toggle('radar')}><CloudRain size={15}/><span>Rain radar</span></button>
    <button ref={outlookButton} aria-haspopup="dialog" aria-expanded={showOutlook} aria-controls={showOutlook?airportOutlookId:undefined} disabled={!!unavailable} onClick={()=>showOutlook?dismissOutlook():setOutlookOpen(true)}><CloudSun size={15}/><span>{outlookLabel}</span></button>
   </div>
   <div className="weather-panel-content">
    {showOutlook&&<AirportOutlook load={outlook} now={now} modal={compact} title={center.airport?.name??'Changi Airport, Singapore'} buttonLabel={outlookLabel} zone={zone} onDismiss={dismissOutlook}/>}
-   {malaysia&&<p className="weather-note">Rain radar is unavailable in Malaysia.</p>}
+   {!unavailable&&radarBlocked&&<p className="weather-note" role="status">{coverageMessage}</p>}
    {unavailable?<p className="weather-note">{unavailable}</p>:enabled&&<details className="weather-details" open>
     <summary>Weather details</summary>
     {preferences.wind&&<div className="weather-legend">
@@ -65,8 +75,14 @@ export default function WeatherControls({id,hidden,compact=false,replayControls,
      {playback?.showHistoryBanner&&<p>Wind uses the latest model time during radar playback.</p>}
      <a className="weather-credit" href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo · CC BY 4.0</a>
     </div>}
-    {showRadar&&<div className="weather-legend"><strong>Rain radar · 480 km</strong><p role="status">{playback?.showHistoryBanner?replayStatus(playback):status(radar,now,zone,radarError)}</p>{playback&&!playback.showHistoryBanner&&<button className="radar-history-open" onClick={playback.enter}>Past hour</button>}<div className="rain-scale"/><div className="rain-labels"><span>Light</span><span>Heavy</span></div><label className="weather-opacity">Opacity <output>{Math.round(opacity*100)}%</output><input aria-label="Radar opacity" type="range" min="10" max="85" step="5" value={opacity*100} onChange={e=>setOpacity(Number(e.target.value)/100)} onPointerUp={commit} onKeyUp={commit} onBlur={commit}/></label></div>}
-    {showRadar&&<a className="weather-credit" href="https://data.gov.sg/datasets/d_418e9ac3414fd927b7405631e0a7bc82/view" target="_blank" rel="noreferrer">MSS / NEA via data.gov.sg</a>}
+    {showRadar&&<div className="weather-legend">
+     <strong>Rain radar · {malaysia?rainViewerRadiusKm:480} km</strong>
+     {!playback?.showHistoryBanner&&<p role="status">{liveStatus}</p>}
+     {playback&&!playback.showHistoryBanner&&<button className="radar-history-open" onClick={playback.enter}>Past hour</button>}
+     <div className={malaysia?'rain-scale rainviewer-scale':'rain-scale'}/><div className="rain-labels"><span>Light</span><span>Heavy</span></div>
+     <label className="weather-opacity">Opacity <output>{Math.round(opacity*100)}%</output><input aria-label="Radar opacity" type="range" min="10" max="85" step="5" value={opacity*100} onChange={e=>setOpacity(Number(e.target.value)/100)} onPointerUp={commit} onKeyUp={commit} onBlur={commit}/></label>
+    </div>}
+    {showRadar&&!malaysia&&<a className="weather-credit" href="https://data.gov.sg/datasets/d_418e9ac3414fd927b7405631e0a7bc82/view" target="_blank" rel="noreferrer">MSS / NEA via data.gov.sg</a>}
    </details>}
    {replayControls}
   </div>

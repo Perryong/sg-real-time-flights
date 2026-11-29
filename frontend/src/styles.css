@@ -1714,6 +1714,10 @@ input {
 .wind-scale-labels li{position:absolute;transform:translateX(-50%)}
 .rain-labels{display:flex;justify-content:space-between;font-size:10px;margin:7px 0}
 .rain-scale{height:6px;border-radius:3px;margin-top:8px;background:linear-gradient(90deg,#00837d,#00babf,#00ffff,#008045,#00ca11,#00ff00,#ffff00,#ffc600,#ff8a00,#ff1f00,#c10000)}
+.rainviewer-scale{background:linear-gradient(90deg,#88ddee,#00a3e0,#005588,#ffee00,#ffaa00,#ff4400,#af0000)}
+.rainviewer-credit{position:absolute;right:12px;bottom:28px;z-index:6;padding:3px 6px;border-radius:4px;background:#101e28;color:#dce4e6;font-size:11px;text-decoration:underline}
+.app.following .rainviewer-credit{bottom:calc(var(--follow-panel-height,320px) + 28px)}
+.map-compact:not(.following) .workspace:has(.rainviewer-credit){--drawer-bottom:max(49px,env(safe-area-inset-bottom))}
 .weather-opacity{display:flex;gap:8px;align-items:center;font-size:10px;flex-wrap:wrap}.weather-opacity output{margin-left:auto}.weather-opacity input{width:100%;accent-color:#bbec87}
 .weather-credit{font-size:9px;color:#9eafb9}
 .weather-legend > .weather-credit{display:block;margin-top:5px}

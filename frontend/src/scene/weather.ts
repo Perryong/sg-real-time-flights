@@ -1,6 +1,7 @@
 import {ArcType, Cartesian3, Color, Credit, GeometryInstance, Material, Matrix4, PolylineGeometry, PolylineMaterialAppearance, Primitive, PrimitiveCollection, Rectangle, Resource, SingleTileImageryProvider, Transforms, type ImageryLayer, type Viewer} from 'cesium';
+import {loadRainViewerImage,rainViewerImageCrop,rainViewerImageRow,type RadarMapFrame} from '../data/rainviewer';
 import type {WeatherRegionId} from '../data/regions';
-import type {RadarFrame, WindPoint, WindStation} from '../data/weather';
+import type {WindPoint, WindStation} from '../data/weather';
 import {WIND_SPEED_STOPS} from '../data/windScale';
 import {buildWindField, rasterWindField, windPaths} from './windField';
 
@@ -98,7 +99,6 @@ export function addRegionalWindLayer(viewer:Viewer,points:WindPoint[],reducedMot
   };
 }
 
-// Both tiles are georeferenced by their original bounds. Only their displayed pixels change.
 function circularFootprint(context:CanvasRenderingContext2D,wind:boolean) {
   const {width,height}=context.canvas;
   context.save();
@@ -206,44 +206,69 @@ function addWindGlyphs(viewer:Viewer,points:WindPoint[],reducedMotion:boolean,ar
   };
 }
 
-async function radarProvider(frame:RadarFrame) {
-  const image=await new Resource(frame.url).fetchImage();
+async function radarProvider(frame:RadarMapFrame,signal:AbortSignal) {
+  const rainViewer='source' in frame;
+  const image=rainViewer?await loadRainViewerImage(frame.url,signal):await new Resource(frame.url).fetchImage();
+  if(image===null) return null;
   if(!image) throw new Error('Radar image unavailable');
   const canvas=document.createElement('canvas');
   canvas.width=image.width;
   canvas.height=image.height;
-  const context=canvas.getContext('2d');
-  if(!context) throw new Error('Radar canvas unavailable');
-  context.drawImage(image,0,0);
-  circularFootprint(context,false);
+  try {
+    signal.throwIfAborted();
+    const context=canvas.getContext('2d');
+    if(!context) throw new Error('Radar canvas unavailable');
+    if(rainViewer) {
+      const {left,width}=rainViewerImageCrop(frame);
+      const latitudeStep=(frame.north-frame.south)/canvas.height;
+      let top=rainViewerImageRow(frame,frame.north);
+      for(let y=0;y<canvas.height;y++) {
+        const bottom=rainViewerImageRow(frame,frame.north-(y+1)*latitudeStep);
+        context.drawImage(image,left,top,width,bottom-top,0,y,canvas.width,1);
+        top=bottom;
+      }
+    } else {
+      context.drawImage(image,0,0);
+    }
+    circularFootprint(context,false);
+  } finally {
+    if('close' in image) image.close();
+  }
   const provider=new SingleTileImageryProvider({
     url:frame.url,tileWidth:canvas.width,tileHeight:canvas.height,
     rectangle:Rectangle.fromDegrees(frame.west,frame.south,frame.east,frame.north),
-    credit:new Credit('<a href="https://data.gov.sg/datasets/d_418e9ac3414fd927b7405631e0a7bc82/view">Rain radar: Meteorological Service Singapore / NEA</a>',true),
+    credit:rainViewer?undefined:new Credit('<a href="https://data.gov.sg/datasets/d_418e9ac3414fd927b7405631e0a7bc82/view">Rain radar: Meteorological Service Singapore / NEA</a>',true),
   });
   provider.requestImage=async()=>canvas;
   return provider;
 }
 
-export function addRadarLayer(viewer:Viewer,frame:RadarFrame,opacity:number,onError:()=>void):()=>void {
+export function addRadarLayer(viewer:Viewer,frame:RadarMapFrame,opacity:number,onError:RadarTarget['onError']):()=>void {
   const controller=createRadarLayerController(viewer);
   controller.show(frame,opacity,()=>{},onError);
   return controller.destroy;
 }
 
 type RadarTarget = {
-  frame:RadarFrame;
+  frame:RadarMapFrame;
+  region:WeatherRegionId;
+  key:string;
   opacity:number;
   onReady:(at:number|null)=>void;
-  onError:()=>void;
+  onError:(reason?:'missing')=>void;
 };
 
 export function createRadarLayerController(viewer:Viewer) {
   const cache = new Map<string,SingleTileImageryProvider>();
   let disposed = false;
   let target:RadarTarget|null = null;
-  let pending:{url:string}|null = null;
-  let visible:{url:string;layer:ImageryLayer;removeError:()=>void}|null = null;
+  let pending:{key:string;abort:AbortController}|null = null;
+  let visible:{key:string;region:WeatherRegionId;layer:ImageryLayer;removeError:()=>void}|null = null;
+
+  function cancelPending() {
+    pending?.abort.abort();
+    pending = null;
+  }
 
   function removeVisible() {
     if (!visible) return;
@@ -256,7 +281,7 @@ export function createRadarLayerController(viewer:Viewer) {
     if (disposed) return;
     disposed = true;
     target = null;
-    pending = null;
+    cancelPending();
     removeVisible();
     // SingleTileImageryProvider has no destroy method. Dropping references lets
     // its decoded image be collected; destroying the layer releases GPU resources.
@@ -267,62 +292,72 @@ export function createRadarLayerController(viewer:Viewer) {
     if (disposed || viewer.isDestroyed() || !target) return;
     const failed = target;
     target = null;
-    pending = null;
+    cancelPending();
     removeVisible();
     failed.onReady(null);
     failed.onError();
   }
 
   function display(provider:SingleTileImageryProvider,current:RadarTarget) {
-    const url = current.frame.url;
-    cache.delete(url);
-    cache.set(url,provider);
+    const {key,region} = current;
+    cache.delete(key);
+    cache.set(key,provider);
     if (cache.size > 13) {
       const oldest = cache.keys().next();
       if (!oldest.done) cache.delete(oldest.value);
     }
-    if (visible?.url !== url) {
+    if (visible?.key !== key) {
       // Remove first so there is never more than one radar layer, even during
       // collection events. Appending preserves base imagery indices 0–2.
       removeVisible();
       const layer = viewer.imageryLayers.addImageryProvider(provider);
       const removeError = provider.errorEvent.addEventListener(()=>{
-        cache.delete(url);
+        cache.delete(key);
         fail();
       });
-      visible = {url,layer,removeError};
+      visible = {key,region,layer,removeError};
     }
     visible.layer.alpha = current.opacity;
     current.onReady(current.frame.observed_at);
   }
 
-  function show(frame:RadarFrame|null,opacity:number,onReady:(at:number|null)=>void,onError:()=>void) {
+  function show(frame:RadarMapFrame|null,opacity:number,onReady:RadarTarget['onReady'],onError:RadarTarget['onError']) {
     if (disposed) return;
     if (viewer.isDestroyed()) {destroy();return;}
     if (!frame) {
       target = null;
-      pending = null;
+      cancelPending();
       removeVisible();
       onReady(null);
       return;
     }
-    target = {frame,opacity:Math.max(0,Math.min(1,opacity)),onReady,onError};
-    const cached = cache.get(frame.url);
+    const region='source' in frame?frame.region:'singapore';
+    if (visible && visible.region!==region) {
+      removeVisible();
+      onReady(null);
+    }
+    const key=`${region}:${frame.url}`;
+    target = {frame,region,key,opacity:Math.max(0,Math.min(1,opacity)),onReady,onError};
+    if (visible) visible.layer.alpha=target.opacity;
+    const cached = cache.get(key);
     if (cached) {
-      pending = null;
+      cancelPending();
       display(cached,target);
       return;
     }
     // Opacity/callback changes share the in-flight image and use the latest
     // target when it resolves. Superseded loads never enter the decoded cache.
-    if (pending?.url === frame.url) return;
-    const load = {url:frame.url};
+    if (pending?.key === key) return;
+    cancelPending();
+    const load = {key,abort:new AbortController()};
     pending = load;
-    void radarProvider(frame).then(provider=>{
+    void radarProvider(frame,load.abort.signal).then(provider=>{
       if (disposed || pending !== load) return;
       if (viewer.isDestroyed()) {destroy();return;}
       pending = null;
-      if (target) display(provider,target);
+      if (!target) return;
+      if (provider) display(provider,target);
+      else target.onError('missing');
     },()=>{
       if (disposed || pending !== load) return;
       if (viewer.isDestroyed()) {destroy();return;}
