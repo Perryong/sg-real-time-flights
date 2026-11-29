@@ -236,6 +236,21 @@
   margin: 14px 0 0;
 }
 
+.journey-usual-route {
+  column-gap: 28px;
+}
+
+.journey-usual-route dd {
+  position: relative;
+}
+
+.journey-route-arrow {
+  position: absolute;
+  inset-inline-start: calc(100% + 7px);
+  inset-block-start: 3px;
+  color: #adc0c9;
+}
+
 .journey-endpoint {
   overflow-wrap: anywhere;
 }

@@ -1,11 +1,13 @@
-import { Scan } from "lucide-react";
+import { ArrowRight, Scan } from "lucide-react";
 import { useMemo } from "react";
+import type { HistoricalRoute } from "../data/types";
 import { FlyItalyAttribution } from "./FlyItalyAttribution";
 import { journeySegmentBreak, journeyTrackGap, type Airport, type Journey, type JourneyPoint } from "./types";
 import "./journey.css";
 
 interface JourneyPanelProps {
   journey: Journey;
+  usualRoute?: Pick<HistoricalRoute, "origin" | "origin_iata" | "destination" | "destination_iata"> | null;
   selectedTime: number | null;
   onSelectTime: (time: number) => void;
   onFit: () => void;
@@ -22,6 +24,10 @@ const dayAndTime = new Intl.DateTimeFormat("en-GB", { timeZone, day: "numeric", 
 const date = new Intl.DateTimeFormat("en-GB", { timeZone, dateStyle: "short" });
 const feet = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 0 });
 
+function airportLabel(airport: Airport | null) {
+  return airport?.iata || airport?.icao || airport?.name || airport?.city;
+}
+
 function AirportEndpoint({ label, airport, time, observation, fullWidth }: {
   label: string;
   airport: Airport | null;
@@ -29,15 +35,27 @@ function AirportEndpoint({ label, airport, time, observation, fullWidth }: {
   observation?: boolean;
   fullWidth?: boolean;
 }) {
-  const code = airport?.iata ?? airport?.icao;
+  const code = airport?.iata || airport?.icao;
   return (
     <div className={`journey-endpoint${fullWidth ? " journey-diversion" : ""}`}>
       <dt>{label}</dt>
       <dd>
-        <strong className={code ? "journey-airport-code" : undefined}>{code ?? airport?.name ?? airport?.city ?? "Unknown airport"}</strong>
+        <strong className={code ? "journey-airport-code" : undefined}>{airportLabel(airport) || "Unknown airport"}</strong>
         {code && airport?.name && <span>{airport.name}</span>}
         {airport?.city && (code || airport.name) && <span>{airport.city}</span>}
         {time != null && <time dateTime={new Date(time * 1000).toISOString()}>{observation && "Observed "}{fullTime.format(time * 1000)} SGT</time>}
+      </dd>
+    </div>
+  );
+}
+
+function UsualEndpoint({ label, code, arrow }: { label: string; code: string; arrow?: boolean }) {
+  return (
+    <div className="journey-endpoint">
+      <dt>{label}</dt>
+      <dd>
+        <strong className="journey-airport-code">{code}</strong>
+        {arrow && <ArrowRight className="journey-route-arrow" size={14} aria-hidden="true" />}
       </dd>
     </div>
   );
@@ -151,7 +169,7 @@ function AltitudeChart({ points, gaps, selectedTime, onSelectTime }: Pick<Journe
   );
 }
 
-export function JourneyPanel({ journey, selectedTime, onSelectTime, onFit, loading, message }: JourneyPanelProps) {
+export function JourneyPanel({ journey, usualRoute, selectedTime, onSelectTime, onFit, loading, message }: JourneyPanelProps) {
   const points = useMemo(() => [...journey.points].sort((a, b) => a.time - b.time), [journey.points]);
   const observed = points.filter((point) => !point.estimated);
   const firstObserved = observed[0];
@@ -167,6 +185,11 @@ export function JourneyPanel({ journey, selectedTime, onSelectTime, onFit, loadi
   const regional = journey.status === "regional";
   const intended = regional || completed ? null : journey.plannedDestination;
   const actual = regional ? null : journey.destination;
+  const departure = regional ? null : journey.origin;
+  const arrival = !landed && intended && !airportLabel(actual) ? intended : actual;
+  const usualDeparture = !completed && !airportLabel(departure) ? usualRoute?.origin_iata ?? usualRoute?.origin : undefined;
+  const usualArrival = !completed && !landed && !airportLabel(arrival) ? usualRoute?.destination_iata ?? usualRoute?.destination : undefined;
+  const pairedUsualEndpoints = Boolean(usualDeparture && usualArrival);
   const comparableByIcao = actual?.icao && intended?.icao;
   const comparableByIata = actual?.iata && intended?.iata;
   const sameArrival = comparableByIcao ? actual.icao === intended.icao :
@@ -189,11 +212,19 @@ export function JourneyPanel({ journey, selectedTime, onSelectTime, onFit, loadi
         </>}
         {diverted && <> · <span className="journey-diverted">Diverted</span></>}
       </p>
-      <dl className="journey-route">
-        <AirportEndpoint label={completed ? "Observed departure airport" : "Departure"} airport={regional ? null : journey.origin}
-          time={regional ? null : journey.departureTime} observation={completed} />
-        <AirportEndpoint label={completed ? "Observed arrival airport" : landed ? "Arrival" : "Intended arrival"}
-          airport={actual ?? (!landed ? intended ?? null : null)} time={landed || completed ? journey.arrivalTime : null} observation={completed} />
+      <dl className={`journey-route${pairedUsualEndpoints ? " journey-usual-route" : ""}`}>
+        {usualDeparture ? <UsualEndpoint label="Usual departure" code={usualDeparture} arrow={pairedUsualEndpoints} /> :
+          <AirportEndpoint label={completed ? "Observed departure airport" : "Departure"} airport={departure}
+            time={regional ? null : journey.departureTime} observation={completed} />}
+        {usualArrival ? <UsualEndpoint label="Usual arrival" code={usualArrival} /> :
+          <AirportEndpoint label={completed ? "Observed arrival airport" : landed ? "Arrival" : "Intended arrival"}
+            airport={arrival} time={landed || completed ? journey.arrivalTime : null} observation={completed} />}
+        {usualDeparture && !regional && journey.departureTime != null && (
+          <div className="journey-endpoint">
+            <dt>Departure time</dt>
+            <dd><time dateTime={new Date(journey.departureTime * 1000).toISOString()}>{fullTime.format(journey.departureTime * 1000)} SGT</time></dd>
+          </div>
+        )}
         {landed && intended && sameArrival !== true &&
           <AirportEndpoint label="Originally intended arrival" airport={intended} fullWidth />}
       </dl>
