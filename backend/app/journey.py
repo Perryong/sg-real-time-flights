@@ -48,6 +48,11 @@ redis.call('EXPIRE', recent, window/1000+1)
 return 1
 """
 
+RELEASE = """
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+return redis.call('DEL', KEYS[1])
+"""
+
 
 class JourneyCache:
     def __init__(self, clock=time.time, redis=None, api_key='', daily_limit=100, *, provider='', rate_limit=4, window_seconds=1):
@@ -88,14 +93,21 @@ class JourneyCache:
         if len(self.entries) > 256:
             self.entries.popitem(last=False)
 
-    async def claim(self, key):
+    async def claim(self, key, token='1'):
         key = 'lease:' + key
         if self.redis is not None:
-            return await self.redis.command('SET', self.key(key), '1', 'NX', 'EX', REFRESH_SECONDS) == 'OK'
+            return await self.redis.command('SET', self.key(key), token, 'NX', 'EX', REFRESH_SECONDS) == 'OK'
         if await self.get(key) is not None:
             return False
-        await self.put(key, True, REFRESH_SECONDS)
+        await self.put(key, token, REFRESH_SECONDS)
         return True
+
+    async def release(self, key, token):
+        key = 'lease:' + key
+        if self.redis is not None:
+            await self.redis.command('EVAL', RELEASE, 1, self.key(key), token)
+        elif await self.get(key) == token:
+            self.entries.pop(key, None)
 
     async def reserve(self):
         if self.redis is not None:

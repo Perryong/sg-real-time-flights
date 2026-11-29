@@ -240,7 +240,6 @@ def test_changi_archive_sorts_changi_events_and_fetches_no_tracks(monkeypatch):
 def test_changi_archive_replays_the_selected_start_when_aircraft_and_callsign_repeat(monkeypatch):
     early, early_end = START-3600, START-1800
     calls = []
-    clock = [ARCHIVE_NOW]
 
     def upstream(request):
         path = request.url.path
@@ -259,11 +258,10 @@ def test_changi_archive_replays_the_selected_start_when_aircraft_and_callsign_re
         assert path == '/v2/history/76cc7a/2026-11-27'
         return httpx.Response(200, json=trace(MIDNIGHT, [0,4,107,20000]))
 
-    with make_client(monkeypatch, upstream, clock=lambda: clock[0]) as client:
+    with make_client(monkeypatch, upstream, clock=lambda: ARCHIVE_NOW) as client:
         date_query = {'date':'2026-11-26'}
         assert [row['start'] for row in client.get(PATH, params=date_query).json()['legs']] == [START, early]
         second = client.get(PATH, params={**date_query, 'icao':'76cc7a', 'start':START}).json()['journey']
-        clock[0] += 61
         first = client.get(PATH, params={**date_query, 'icao':'76cc7a', 'start':early}).json()['journey']
         assert client.get(PATH, params={**date_query, 'icao':'76cc7a', 'start':early+1}).json()['journey'] is None
     assert first['callsign'] == second['callsign'] == 'SIA638'
@@ -273,7 +271,7 @@ def test_changi_archive_replays_the_selected_start_when_aircraft_and_callsign_re
     assert [(point['time'], point['altitude_ft']) for point in first['points']] == [(early,5000)]
     assert [(point['time'], point['altitude_ft']) for point in second['points']] == [(START,10000), (MIDNIGHT,20000)]
     assert calls == ['/v2/flights/airport/WSSS'] * 4 + [
-        '/v2/history/76cc7a/2026-11-26', '/v2/history/76cc7a/2026-11-27', '/v2/history/76cc7a/2026-11-26']
+        '/v2/history/76cc7a/2026-11-26', '/v2/history/76cc7a/2026-11-27']
 
 
 def test_changi_archive_replays_a_leg_without_a_callsign(monkeypatch):

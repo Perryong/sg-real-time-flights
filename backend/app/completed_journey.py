@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta, timezone
 import re
 import time
+import uuid
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -24,6 +25,7 @@ DATE = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
 TIMESTAMP = re.compile(r'[0-9]{1,12}')
 COVERAGE = 'FlyItalyADSB has no flight history coverage for this UTC date yet.'
 TRACE_STALE, TRACE_LEG_START = 1, 2
+TRACE_CACHE_POINTS = 8000
 TRANSIENT_ERRORS = (httpx.HTTPError, TimeoutError, ValueError, OverflowError)
 
 
@@ -118,12 +120,12 @@ def completed_result(field, result, reason=None, retryable=False):
     return {field:result, **({'reason':reason} if reason else {}), **({'retryable':True} if retryable else {})}
 
 
-def trace_points(payload, leg, day):
+def trace_points(payload, aircraft, day):
     if payload is None:
         return []
     icao = label(payload.get('icao'))
     base, trace = number(payload.get('timestamp')), payload.get('trace')
-    if not icao or icao.lower() != leg.icao or base is None or not isinstance(trace, list):
+    if not icao or icao.lower() != aircraft or base is None or not isinstance(trace, list):
         raise ValueError('Invalid aircraft trace')
     midnight = datetime.combine(day, datetime.min.time(), timezone.utc).timestamp()
     points = {}
@@ -134,7 +136,7 @@ def trace_points(payload, leg, day):
         if offset is None or offset < 0 or lat is None or lon is None:
             continue
         timestamp = round(base + offset, 3)
-        if not (leg.start <= timestamp <= leg.end and midnight <= timestamp < midnight + 86400):
+        if not midnight <= timestamp < midnight + 86400:
             continue
         altitude = 0 if row[3] == 'ground' else number(row[3])
         if altitude is not None and not -10000 <= altitude <= 250000:
@@ -221,7 +223,12 @@ class CompletedJourneyService:
             if cached is not None:
                 return cached
             if not await self.cache.claim(key):
-                return await self.cache.get(key) or {'failure':'unavailable'}
+                for delay in (0, .15, .45, 1.2, 3.2):
+                    if delay:
+                        await asyncio.sleep(delay)
+                    if (cached := await self.cache.get(key)) is not None:
+                        return cached
+                return {'failure':'unavailable'}
             try:
                 payload = await self.fetch('/flights/airport/WSSS', date=day, type=kind)
                 index = archive_index(payload, day, kind, self.clock())
@@ -293,22 +300,43 @@ class CompletedJourneyService:
             return empty(UNAVAILABLE, retryable=True)
 
     async def replay(self, key, callsign, leg, day, today):
-        if not await self.cache.claim(key):
+        token = uuid.uuid4().hex
+        if not await self.cache.claim(key, token):
             return await self.cache.get(key) or empty(UNAVAILABLE, retryable=True)
         result, ttl = await self.journey(callsign, leg, day, today)
-        await self.cache.put(key, result, ttl)
+        if ttl is None:
+            await self.cache.release(key, token)
+        else:
+            await self.cache.put(key, result, ttl)
         return result
+
+    async def leg_samples(self, leg, day, today):
+        key = f'trace:{leg.icao}:{day}'
+        cached = await self.cache.get(key)
+        if cached is None:
+            payload = await self.fetch(f'/history/{leg.icao}/{day}')
+            points = trace_points(payload, leg.icao, day)
+            if day < today and 0 < len(points) <= TRACE_CACHE_POINTS:
+                try:
+                    await self.cache.put(key, {'points':points}, REFRESH_SECONDS)
+                except CacheUnavailable:
+                    pass
+        else:
+            points = cached['points']
+        return [point for point in points if leg.start <= point['time'] <= leg.end]
 
     async def journey(self, callsign, leg, day, today):
         points, notices = [], []
-        track_incomplete = retryable = False
+        track_incomplete = retryable = limited = False
         end_day = utc_day(leg.end)
         for offset in range((end_day - day).days + 1):
             trace_day = day + timedelta(days=offset)
             try:
-                payload = await self.fetch(f'/history/{leg.icao}/{trace_day}')
-                samples = trace_points(payload, leg, trace_day)
-            except (JourneyAccessDenied, CacheLimited):
+                samples = await self.leg_samples(leg, trace_day, today)
+            except CacheLimited:
+                limited = retryable = True
+                break
+            except JourneyAccessDenied:
                 track_incomplete = retryable = True
                 break
             except TRANSIENT_ERRORS:
@@ -322,6 +350,8 @@ class CompletedJourneyService:
             notices.append('FlyItalyADSB did not observe the departure airport or time.')
         if leg.destination is None or leg.arrival is None:
             notices.append('FlyItalyADSB did not observe the arrival airport or time.')
+        if limited:
+            notices.append(LIMITED)
         if track_incomplete:
             notices.append('Some track positions are unavailable.' if points else 'Track positions are unavailable.')
         result = {'journey':{'id':f'flyitaly:{callsign}:{leg.icao}:{leg.start}', 'callsign':callsign,
@@ -331,6 +361,8 @@ class CompletedJourneyService:
             result['reason'] = ' '.join(notices)
         if retryable:
             result['retryable'] = True
+        if limited:
+            return result, None
         return result, REFRESH_SECONDS if retryable or end_day == today else 6 * 3600
 
 
