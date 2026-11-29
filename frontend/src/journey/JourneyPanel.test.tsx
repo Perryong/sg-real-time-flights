@@ -29,7 +29,7 @@ const journey: Journey = {
   ],
 };
 const props = { selectedTime: null, onSelectTime: vi.fn(), onFit: vi.fn(), loading: false };
-const usualRoute = { origin_iata: "PER", origin: "YPPH", destination_iata: null, destination: "WIII" };
+const usualRoute = { origin: "PER", destination: "WIII" };
 
 it("distinguishes the actual arrival from a diversion's originally intended airport", () => {
   render(<JourneyPanel {...props} journey={journey} />);
@@ -69,6 +69,14 @@ it("shows the usual airport codes for missing airborne endpoints without assigni
   expect(screen.getByText("Departure").parentElement?.textContent).toContain("SIN");
   expect(screen.getByText("Usual arrival").parentElement?.textContent).toBe("Usual arrivalWIII");
   expect(screen.queryByText("Usual departure")).toBeNull();
+});
+
+it("credits the history source and leaves an unsupported endpoint unknown", () => {
+  render(<JourneyPanel {...props} usualRoute={{ origin: "PER", destination: null }}
+    journey={{ ...journey, status: "airborne", origin: null, destination: null, plannedDestination: null }} />);
+  expect(screen.getByText("Usual departure").parentElement?.textContent).toBe("Usual departurePER");
+  expect(screen.getByText("Intended arrival").parentElement?.textContent).toContain("Unknown airport");
+  expect(screen.getByRole("link", { name: "FlyItalyADSB" })).toBeTruthy();
 });
 
 it("keeps an unreported actual arrival unknown while showing a missing departure as usual", () => {

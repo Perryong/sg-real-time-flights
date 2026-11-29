@@ -1,13 +1,12 @@
 import { ArrowRight, Scan } from "lucide-react";
 import { useMemo } from "react";
-import type { HistoricalRoute } from "../data/types";
 import { FlyItalyAttribution } from "./FlyItalyAttribution";
-import { journeySegmentBreak, journeyTrackGap, type Airport, type Journey, type JourneyPoint } from "./types";
+import { airportLabel, journeyAirports, journeySegmentBreak, journeyTrackGap, type Airport, type Journey, type JourneyPoint, type UsualRoute } from "./types";
 import "./journey.css";
 
 interface JourneyPanelProps {
   journey: Journey;
-  usualRoute?: Pick<HistoricalRoute, "origin" | "origin_iata" | "destination" | "destination_iata"> | null;
+  usualRoute?: UsualRoute | null;
   selectedTime: number | null;
   onSelectTime: (time: number) => void;
   onFit: () => void;
@@ -23,10 +22,6 @@ const shortTime = new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", 
 const dayAndTime = new Intl.DateTimeFormat("en-GB", { timeZone, day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const date = new Intl.DateTimeFormat("en-GB", { timeZone, dateStyle: "short" });
 const feet = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 0 });
-
-function airportLabel(airport: Airport | null) {
-  return airport?.iata || airport?.icao || airport?.name || airport?.city;
-}
 
 function AirportEndpoint({ label, airport, time, observation, fullWidth }: {
   label: string;
@@ -183,13 +178,11 @@ export function JourneyPanel({ journey, usualRoute, selectedTime, onSelectTime, 
   const landed = journey.status === "arrived";
   const completed = journey.status === "completed";
   const regional = journey.status === "regional";
-  const intended = regional || completed ? null : journey.plannedDestination;
-  const actual = regional ? null : journey.destination;
-  const departure = regional ? null : journey.origin;
-  const arrival = !landed && intended && !airportLabel(actual) ? intended : actual;
-  const usualDeparture = !completed && !airportLabel(departure) ? usualRoute?.origin_iata ?? usualRoute?.origin : undefined;
-  const usualArrival = !completed && !landed && !airportLabel(arrival) ? usualRoute?.destination_iata ?? usualRoute?.destination : undefined;
+  const { departure, arrival, intended, canUseUsualDeparture, canUseUsualArrival } = journeyAirports(journey);
+  const usualDeparture = canUseUsualDeparture && usualRoute?.origin;
+  const usualArrival = canUseUsualArrival && usualRoute?.destination;
   const pairedUsualEndpoints = Boolean(usualDeparture && usualArrival);
+  const actual = journey.destination;
   const comparableByIcao = actual?.icao && intended?.icao;
   const comparableByIata = actual?.iata && intended?.iata;
   const sameArrival = comparableByIcao ? actual.icao === intended.icao :
@@ -228,6 +221,7 @@ export function JourneyPanel({ journey, usualRoute, selectedTime, onSelectTime, 
         {landed && intended && sameArrival !== true &&
           <AirportEndpoint label="Originally intended arrival" airport={intended} fullWidth />}
       </dl>
+      {(usualDeparture || usualArrival) && <p className="journey-source"><FlyItalyAttribution description="Usual airport data from" /></p>}
       {loading && <p className="journey-message" role="status">Looking up the flight leg…</p>}
       {message && <p className="journey-message">{message}</p>}
       {points.length > 0 ? (

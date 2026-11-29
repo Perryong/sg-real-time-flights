@@ -1,4 +1,4 @@
-import { expect, test, type Locator } from "@playwright/test";
+import { expect, test, type Locator, type Route } from "@playwright/test";
 import fs from "node:fs";
 import type { Snapshot } from "../src/data/types";
 import type { Journey } from "../src/journey/types";
@@ -89,62 +89,112 @@ for (const mobile of [false, true]) {
     });
 
     test("shows usual airport codes only for missing live endpoints", async ({page}, testInfo) => {
-      const now = Math.floor(Date.now() / 1000);
+      const now = Date.parse("2025-05-20T10:05:00Z") / 1000;
+      await page.clock.setFixedTime(new Date(now * 1000));
+      await stubMapTiles(page);
       const frame = structuredClone(demo.frames[0]);
       Object.assign(frame, {mode:"live", scenario_time:null, server_time:now});
       Object.assign(frame.status, {mode:"live", upstream_state:"healthy", newest_position_time:now});
-      const callsigns = ["TEST131", "TEST901", "TEST225", null];
+      const callsigns = ["TEST131", "TEST901", "TEST225", "TEST417", "TEST509", "TEST630", "TEST999", null];
       frame.tracks = callsigns.map((callsign, index) => {
         const track = structuredClone(frame.tracks[0]);
         const hex = "abcd0" + index;
         track.id = "live:icao24:" + hex;
         Object.assign(track.latest, {id:track.id, provider:"Test feed", provider_id:hex, mode:"live", callsign,
           position_time:now, receipt_time:now, lat:1.48, lon:103.94 + index * 0.1,
-          route:callsign ? {provider:"flyitalyadsb",callsign,origin:index === 0 ? "WMKP" : "WSSS",destination:"WMKK",
-            origin_iata:index === 0 ? "PEN" : "SIN",destination_iata:"KUL",observed_count:9,last_seen_day:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now} : null});
+          route:callsign === "TEST131" || callsign === "TEST225" ? {
+            provider:"flyitalyadsb", callsign, origin:callsign === "TEST131" ? "WMKP" : "WSSS", destination:"WMKK",
+            origin_iata:callsign === "TEST131" ? "PEN" : "SIN", destination_iata:"KUL", observed_count:9,
+            last_seen_day:"2025-05-20", retrieved_at:now,
+          } : null});
         track.history = [track.latest];
         return track;
       });
-      const requests: string[] = [];
+      const datedRequests: string[] = [];
+      const usualRequests: string[] = [];
+      let lateRoute: Route | undefined;
+      const usualAirports = new Map<string, {origin: string | null; destination: string | null}>([
+        ["TEST417", {origin:"JHB", destination:"BKK"}],
+        ["TEST509", {origin:"HKG", destination:null}],
+      ]);
       await page.route("**/api/aircraft*", route => route.fulfill({json:frame}));
       await page.route("**/api/weather*", route => route.fulfill({status:503,body:""}));
       await page.route("**/api/journey?*", route => {
         const callsign = new URL(route.request().url()).searchParams.get("callsign")!;
-        requests.push(callsign);
-        // Separate synthetic routes exercise an arrival and a flight passing Singapore.
+        datedRequests.push(callsign);
         const airport = callsign === "TEST131" ? leg.origin : {icao:"WIII",iata:"CGK",name:"Soekarno–Hatta",city:"Jakarta",lat:-6.13,lon:106.66};
-        const journey = callsign === "TEST225" ? null : {id:callsign,callsign,status:"airborne",source:"Test provider",
+        const journey = callsign !== "TEST131" && callsign !== "TEST901" ? null : {id:callsign,callsign,status:"airborne",source:"Test provider",
           origin: callsign === "TEST131" ? null : leg.destination,destination:airport, points:[
             {time:now,lat:1.48,lon:103.94,altitude_ft:15000,estimated:false}]};
         return route.fulfill({json:{journey}});
       });
+      await page.route("**/api/journey/usual?*", route => {
+        const callsign = new URL(route.request().url()).searchParams.get("callsign")!;
+        usualRequests.push(callsign);
+        if (callsign === "TEST630") {
+          lateRoute = route;
+          return;
+        }
+        return route.fulfill({json:{callsign, ...(usualAirports.get(callsign) ?? {origin:null, destination:null})}});
+      });
       await page.goto("./");
       const panel = page.getByRole("region",{name:"Flight journey"});
-      for (const [index, callsign] of callsigns.entries()) {
+      const endpoint = (label: string) => panel.locator(".journey-endpoint").filter({has: page.getByText(label, {exact:true})}).locator("dd strong");
+      const historySource = panel.getByRole("link", {name:"FlyItalyADSB", exact:true});
+      const unknownAirport = panel.getByText("Unknown airport");
+      async function select(callsign: string) {
         if (mobile) await page.getByRole("group",{name:"Map panels"}).getByRole("button",{name:"Traffic",exact:true}).click();
-        await page.getByRole("button",{name:"Select " + (callsign ?? "abcd03"),exact:true}).click();
-        const endpoint = (label: string) => panel.locator(".journey-endpoint").filter({has: page.getByText(label, {exact:true})}).locator("dd strong");
-        if (index === 0) {
-          await expect(endpoint("Usual departure")).toHaveText("PEN");
-          await expect(endpoint("Intended arrival")).toHaveText("SIN");
-        } else if (index === 1) {
-          await expect(endpoint("Departure")).toHaveText("PEN");
-          await expect(endpoint("Intended arrival")).toHaveText("CGK");
-        } else if (index === 2) {
-          await expect(endpoint("Usual departure")).toHaveText("SIN");
-          await expect(endpoint("Usual arrival")).toHaveText("KUL");
-          const route = panel.locator(".journey-route");
-          await expect(route.getByRole("link")).toHaveCount(0);
-          await expect(route.locator(".journey-route-arrow")).toBeVisible();
-          await route.scrollIntoViewIfNeeded();
-          await page.screenshot({path:testInfo.outputPath("usual-route.png")});
-        } else {
-          await expect(panel.getByText("Regional observations")).toBeVisible();
-          await expect(panel.getByText("Unknown airport")).toHaveCount(2);
-          await expect(endpoint("Usual departure")).toHaveCount(0);
-        }
+        await page.getByRole("button",{name:`Select ${callsign}`,exact:true}).click();
       }
-      expect(requests).toEqual(callsigns.filter(Boolean));
+
+      await select("TEST131");
+      await expect(endpoint("Usual departure")).toHaveText("PEN");
+      await expect(endpoint("Intended arrival")).toHaveText("SIN");
+      await select("TEST901");
+      await expect(endpoint("Departure")).toHaveText("PEN");
+      await expect(endpoint("Intended arrival")).toHaveText("CGK");
+      await select("TEST225");
+      await expect(endpoint("Usual departure")).toHaveText("SIN");
+      await expect(endpoint("Usual arrival")).toHaveText("KUL");
+      const route = panel.locator(".journey-route");
+      await expect(route.getByRole("link")).toHaveCount(0);
+      await expect(route.locator(".journey-route-arrow")).toBeVisible();
+      expect(usualRequests).toEqual([]);
+
+      await select("TEST417");
+      await expect(endpoint("Usual departure")).toHaveText("JHB");
+      await expect(endpoint("Usual arrival")).toHaveText("BKK");
+      await expect(historySource).toBeVisible();
+      await route.scrollIntoViewIfNeeded();
+      await page.screenshot({path:testInfo.outputPath("usual-route.png")});
+
+      await select("TEST509");
+      await expect(endpoint("Usual departure")).toHaveText("HKG");
+      await expect(endpoint("Intended arrival")).toHaveText("Unknown airport");
+      await expect(historySource).toBeVisible();
+
+      await select("TEST630");
+      await expect.poll(() => usualRequests.at(-1)).toBe("TEST630");
+      const [unsupported] = await Promise.all([
+        page.waitForResponse(response => response.url().includes("/api/journey/usual?callsign=TEST999")),
+        select("TEST999"),
+      ]);
+      await unsupported.finished();
+      const pending = lateRoute!;
+      await pending.fulfill({json:{callsign:"TEST630", origin:"NRT", destination:"HND"}});
+      const staleResponse = await pending.request().response();
+      if (staleResponse) {
+        await staleResponse.finished();
+        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      }
+      await expect(panel.getByText("Regional observations")).toBeVisible();
+      await expect(unknownAirport).toHaveCount(2);
+      await expect(historySource).toHaveCount(0);
+
+      await select("abcd07");
+      await expect(unknownAirport).toHaveCount(2);
+      expect(datedRequests).toEqual(callsigns.filter(Boolean));
+      expect(usualRequests).toEqual(["TEST417", "TEST509", "TEST630", "TEST999"]);
     });
   });
 }

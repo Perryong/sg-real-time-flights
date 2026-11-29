@@ -2,7 +2,8 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Track } from "../data/types";
-import { regionalJourney, useCompletedJourney, useJourney } from "./useJourney";
+import type { Journey } from "../journey/types";
+import { regionalJourney, useCompletedJourney, useJourney, useUsualRoute } from "./useJourney";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
@@ -23,6 +24,73 @@ function aircraft(callsign: string | null, time = Math.floor(Date.now() / 1000))
 }
 const leg = (track:Track) => ({ ...regionalJourney(track), status:"airborne", id:"pinned-dated-leg" });
 const response = (journey: unknown) => new Response(JSON.stringify({journey}));
+const airport = { iata: "SIN", icao: "WSSS", name: null, city: null, lat: null, lon: null };
+
+it("uses complete bulk routes, skips complete confirmed routes and waits for a pending flight leg", () => {
+  const track = aircraft("SIA132");
+  const now = track.latest.receipt_time;
+  const regional = regionalJourney(track);
+  const confirmed: Journey = { ...regional, status: "airborne", origin: airport, plannedDestination: airport };
+  const route = {
+    provider: "flyitalyadsb" as const, callsign: "SIA132", origin: "WSSS", origin_iata: "SIN",
+    destination: "WMKK", destination_iata: null, observed_count: 5,
+    last_seen_day: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now,
+  };
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const { result, rerender } = renderHook(({ journey, loading, latest }) => useUsualRoute(latest, journey, loading, now),
+    { initialProps: { journey: confirmed, loading: false, latest: track.latest } });
+  expect(result.current).toBeNull();
+  rerender({ journey: regional, loading: false, latest: { ...track.latest, route } });
+  expect(result.current).toEqual({ origin: "SIN", destination: "WMKK" });
+  rerender({ journey: regional, loading: true, latest: track.latest });
+  expect(result.current).toBeNull();
+  rerender({ journey: regional, loading: false, latest: { ...track.latest, mode: "recorded" } });
+  expect(result.current).toBeNull();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("uses only supported history airports for the selected callsign and ignores a superseded response", async () => {
+  const first = aircraft("SIA132");
+  const second = aircraft(" sia 131 ");
+  let delayed!: (response: Response) => void;
+  const fetch = vi.fn()
+    .mockImplementationOnce(() => new Promise(resolve => { delayed = resolve; }))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ callsign: "SIA131", origin: "K1A0", destination: "?" })));
+  vi.stubGlobal("fetch", fetch);
+  const { result, rerender } = renderHook((track: Track) => useUsualRoute(track.latest,
+    regionalJourney(track), false, track.latest.receipt_time), { initialProps: first });
+
+  rerender(second);
+  await waitFor(() => expect(result.current).toEqual({ origin: "K1A0", destination: null }));
+  expect(fetch).toHaveBeenLastCalledWith("/api/journey/usual?callsign=SIA131", expect.objectContaining({ credentials: "omit" }));
+  expect(fetch.mock.calls[0][1].signal.aborted).toBe(true);
+  await act(async () => delayed(new Response(JSON.stringify({ callsign: "SIA132", origin: "SIN", destination: "KUL" }))));
+  expect(result.current).toEqual({ origin: "K1A0", destination: null });
+});
+
+it.each(["9v-mgl", "76b4ec"])("does not request route history for aircraft identity %s", callsign => {
+  const track = aircraft(callsign);
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const { result } = renderHook(() => useUsualRoute(track.latest, regionalJourney(track), false, track.latest.receipt_time));
+  expect(result.current).toBeNull();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("uses callsign history when a dated lookup cannot use the selected aircraft observation", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const clock = () => now;
+  const track = aircraft("SIA132", now - 181);
+  const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ callsign: "SIA132", origin: null, destination: "SIN" })));
+  vi.stubGlobal("fetch", fetch);
+  const { result } = renderHook(() => {
+    const history = useJourney(track, true, clock);
+    return useUsualRoute(track.latest, history.journey, history.loading, now);
+  });
+  await waitFor(() => expect(result.current).toEqual({ origin: null, destination: "SIN" }));
+  expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/journey/usual?callsign=SIA132", expect.any(Object));
+});
 
 const archiveLeg = {
   icao: "76b4ec", start: 1795478400, callsign: "SIA132",
