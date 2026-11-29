@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import airports from "../../data/malaysia/airports.json" with { type: "json" };
+import windAreas from "../../data/malaysia/wind-areas.json" with { type: "json" };
 import { stubMapTiles } from "./mapTile";
 
 const demo = JSON.parse(readFileSync("../tests/fixtures/scenarios/changi-demo.json", "utf8"));
@@ -175,10 +176,172 @@ async function mapEcho(page: Page, path?: string) {
   }, png.toString("base64"));
 }
 
+function modelPoints(area: typeof windAreas[number], speed: number) {
+  const points = [];
+  const radians = Math.PI / 180;
+  const lat = area.lat * radians;
+  for (let row = -2; row <= 2; row++) {
+    for (let col = -2; col <= 2; col++) {
+      const arc = Math.hypot(row, col) * area.spacing / 6371;
+      if (arc * 6371 > area.radius) continue;
+      const bearing = Math.atan2(col, row);
+      const gridLat = Math.asin(Math.sin(lat) * Math.cos(arc) + Math.cos(lat) * Math.sin(arc) * Math.cos(bearing));
+      const gridLon = Math.atan2(Math.sin(bearing) * Math.sin(arc) * Math.cos(lat), Math.cos(arc) - Math.sin(lat) * Math.sin(gridLat));
+      points.push({ id: `regional:${row}:${col}`, lat: gridLat / radians, lon: area.lon + gridLon / radians, speed_mps: speed, from_deg: 90 });
+    }
+  }
+  return points;
+}
+
+async function windPixelBands(page: Page, before: Buffer, after: Buffer) {
+  return page.evaluate(async snapshots => {
+    const images = await Promise.all(snapshots.map(async png => {
+      const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0));
+      const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+      const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;
+      context.drawImage(bitmap, 0, 0);
+      const image = context.getImageData(0, 0, bitmap.width, bitmap.height);
+      bitmap.close();
+      return image;
+    }));
+    const [{ data, width, height }, { data: wind }] = images;
+    const shadeThreshold = 16;
+    const minimumShadedRows = height * 0.025;
+    const minimumDiskWidth = width * 0.10;
+    const columns = Array<number>(width).fill(0);
+    for (let i = 0; i < data.length; i += 4) {
+      if (wind[i + 1] - data[i + 1] < shadeThreshold) continue;
+      columns[i / 4 % width]++;
+    }
+    const bands: { start: number; end: number }[] = [];
+    columns.forEach((count, x) => {
+      if (count < minimumShadedRows) return;
+      const last = bands.at(-1);
+      if (last && x <= last.end + 4) last.end = x;
+      else bands.push({ start: x, end: x });
+    });
+    return { width, bands: bands.filter(({ start, end }) => end - start >= minimumDiskWidth) };
+  }, [before.toString("base64"), after.toString("base64")]);
+}
+
+test("keeps an in-flight nationwide wind request across an airport wind round trip", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const requests = await serveRegions(page);
+  const east = windAreas.find(area => area.id === "my-east")!;
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let eastRequests = 0;
+  await page.route("**/api/weather?*region=my-east", async route => {
+    eastRequests++;
+    started.resolve();
+    await release.promise;
+    const now = Math.floor(Date.now() / 1000);
+    await route.fulfill({ json: {
+      layer: "wind_regional", region: east.id, state: "fresh", observed_at: now, fetched_at: now,
+      retry_after: 900, message: null, kind: "model", source: "Open-Meteo", height_m: 10,
+      coverage_km: east.radius, points: modelPoints(east, 6),
+    } });
+  });
+  await page.goto("./");
+  await page.getByLabel("Airspace region", { exact: true }).selectOption("malaysia");
+  await chooseAirport(page, "WBGZ");
+  await page.getByRole("group", { name: "Map panels" }).getByRole("button", { name: "Weather" }).click();
+  const weather = page.getByRole("region", { name: "Weather layers" });
+  const nationwide = weather.getByRole("button", { name: "Nationwide wind", exact: true });
+  const eastStatus = weather.getByText(east.name, { exact: true }).locator("..").getByRole("status");
+  await nationwide.click();
+  await started.promise;
+  await weather.getByRole("button", { name: "Airport wind", exact: true }).click();
+  await expect(weather.getByRole("status").filter({ hasText: "1 model point" })).toBeVisible();
+  await nationwide.click();
+  release.resolve();
+  await expect(eastStatus).toContainText("21 model points");
+  expect(eastRequests).toBe(1);
+  expect(requests.filter(key => key === "my-wbgz/wind_regional")).toHaveLength(1);
+});
+
 for (const device of ["desktop", "phone"] as const) {
   test.describe(device, () => {
     const phone = device === "phone";
     test.use({ viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 }, hasTouch: phone });
+    test("renders both nationwide wind disks with a gap at one zoom", async ({ page }, info) => {
+      info.setTimeout(120_000);
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      const requests = await serveRegions(page);
+      const release = windAreas.map(() => Promise.withResolvers<void>());
+      const modelAt = Math.floor(Date.now() / 900_000) * 900;
+      await page.route("**/api/weather?*", async route => {
+        const params = new URL(route.request().url()).searchParams;
+        const index = windAreas.findIndex(area => area.id === params.get("region"));
+        if (index < 0 || params.get("layer") !== "wind_regional") return route.fallback();
+        await release[index].promise;
+        const area = windAreas[index];
+        const validAt = modelAt - index * 900;
+        return route.fulfill({ json: {
+          layer: "wind_regional", region: area.id, state: "fresh", observed_at: validAt,
+          fetched_at: Math.floor(Date.now() / 1000), retry_after: 900, message: null, kind: "model",
+          source: "Open-Meteo", height_m: 10, coverage_km: area.radius, points: modelPoints(area, index ? 10 : 2),
+        } });
+      });
+      await page.goto("./");
+      const activate = (control: Locator) => phone ? control.tap() : control.click();
+      const region = page.getByLabel(phone ? "Map region" : "Airspace region", { exact: true });
+      const panels = page.getByRole("group", { name: "Map panels" });
+      const weatherTab = panels.getByRole("button", { name: "Weather", exact: true });
+      const weather = page.getByRole("region", { name: "Weather layers" });
+      const nationwide = weather.getByRole("button", { name: "Nationwide wind", exact: true });
+      const local = weather.getByRole("button", { name: "Airport wind", exact: true });
+      const status = windAreas.map(({ name }) => weather.getByText(name, { exact: true }).locator("..").getByRole("status"));
+      const target = () => page.evaluate(() => window.__changiBenchmark?.cameraCenter?.lon);
+      const cameraHeight = () => page.evaluate(() => window.__changiBenchmark?.cameraHeight ?? 0);
+
+      await region.selectOption("malaysia");
+      await chooseAirport(page, "WBGZ");
+      await activate(weatherTab);
+      await activate(weather.getByRole("button", { name: "Wind", exact: true }));
+      await expect(weather.getByRole("status").filter({ hasText: "1 model point" })).toBeVisible();
+      await expectMap.poll(target).toBeCloseTo(bario.lon, 1);
+      const airportHeight = await cameraHeight();
+      await activate(nationwide);
+      await expect(local).toBeVisible();
+      await expect(page.getByRole("button", { name: /Choose Malaysia airport, Bario/ })).toBeVisible();
+      await expectMap.poll(cameraHeight).toBeGreaterThan(airportHeight * 2);
+
+      const canvas = page.locator(".cesium-widget canvas");
+      const mapOnly = {
+        scale: "css" as const,
+        style: "body * { visibility: hidden !important } .cesium-widget canvas { visibility: visible !important }",
+      };
+      const before = await canvas.screenshot(mapOnly);
+      const readBands = async () => windPixelBands(page, before, await canvas.screenshot(mapOnly));
+      release[0].resolve();
+      await expectMap.poll(async () => (await readBands()).bands.length).toBe(1);
+      release[1].resolve();
+      await expectMap.poll(async () => (await readBands()).bands.length).toBe(2);
+      const { width, bands: [west, east] } = await readBands();
+      expect(west.start, "The western disk is inside the screen").toBeGreaterThan(4);
+      expect(east.end, "The eastern disk is inside the screen").toBeLessThan(width - 4);
+      expect(east.start - west.end, "The sea gap separates the wind shading").toBeGreaterThan(width * 0.025);
+      for (const [index, areaStatus] of status.entries()) {
+        await expect(areaStatus).toContainText(malaysiaTime(modelAt - index * 900));
+        await expect(areaStatus).toContainText("21 model points");
+      }
+      await page.screenshot({ path: info.outputPath(device + "-malaysia-nationwide-wind.png") });
+      await activate(local);
+      await expect(nationwide).toBeVisible();
+      await expect(weather.getByRole("status").filter({ hasText: "1 model point" })).toBeVisible();
+      await expectMap.poll(target).toBeCloseTo(bario.lon, 1);
+      await expect(weather.getByText("East Malaysia", { exact: true })).toHaveCount(0);
+
+      await activate(nationwide);
+      await expect(local).toBeVisible();
+      await region.selectOption("singapore");
+      await expect(page.getByRole("button", { name: "Changi outlook", exact: true })).toBeVisible();
+      await expect(nationwide).toHaveCount(0);
+      await expect(local).toHaveCount(0);
+      await expect.poll(() => requests.includes("singapore/wind_regional")).toBe(true);
+    });
+
     test("switches from Kuala Lumpur traffic to Bario weather and back to Changi", async ({ page }, info) => {
       const requests = await serveRegions(page);
       await serveRainViewer(page);

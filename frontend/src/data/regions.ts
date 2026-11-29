@@ -1,8 +1,13 @@
 import airportCatalogue from '../../../data/malaysia/airports.json';
+import windAreaCatalogue from '../../../data/malaysia/wind-areas.json';
 
 export interface MalaysiaAirport {
  id:string;name:string;icao:string|null;iata:string|null;lat:number;lon:number;
 }
+export type MalaysiaWindAreaId='my-peninsular'|'my-east';
+export const malaysiaWindAreas=windAreaCatalogue as readonly (typeof windAreaCatalogue[number]&{id:MalaysiaWindAreaId})[];
+export const getWindArea=(id:WeatherRegionId)=>malaysiaWindAreas.find(area=>area.id===id);
+
 export type MalaysiaRegionId=`my-${string}`;
 export type WeatherRegionId='singapore'|MalaysiaRegionId;
 export type RegionId=WeatherRegionId|'tokyo';

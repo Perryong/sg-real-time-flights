@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import {weatherUrl} from '../data/hosting';
-import {startWeatherPolling,type WeatherGate,type WeatherLoad} from '../data/weatherPolling';
+import {createWeatherPolling,type WeatherGate,type WeatherLoad} from '../data/weatherPolling';
 import {weatherCurrent,type WeatherLayer} from '../data/weather';
 import type {WeatherRegionId} from '../data/regions';
 
@@ -14,12 +14,12 @@ interface WeatherSession {
 export function useWeatherLayer(layer:WeatherLayer,enabled:boolean,region:WeatherRegionId='singapore'){
  const [latest,setLatest]=useState<{key:string;state:WeatherLoad}|null>(null);
  const sessions=useRef(new Map<string,WeatherSession>());
+ const poller=useRef<ReturnType<typeof createWeatherPolling>|null>(null);
  const key=`${layer}:${region}`;
  useEffect(()=>{
-  if(!enabled)return;
   const session=sessions.current.get(key)??{gate:{notBefore:0},state:loading};
   sessions.current.set(key,session);
-  return startWeatherPolling(weatherUrl,layer,session.gate,next=>{
+  const current=createWeatherPolling(weatherUrl,layer,session.gate,next=>{
    const {gate,state:previous}=session;
    if(next.phase==='ready'&&(next.data.layer!=='changi_outlook'||next.data.fetched_at!==null))session.lastGood=next;
    const cached=session.lastGood;
@@ -37,7 +37,10 @@ export function useWeatherLayer(layer:WeatherLayer,enabled:boolean,region:Weathe
    session.state=state;
    setLatest({key,state});
   },region);
- },[key,layer,enabled,region]);
+  poller.current=current;
+  return ()=>current.dispose();
+ },[key,layer,region]);
+ useEffect(()=>{poller.current?.setEnabled(enabled)},[key,enabled]);
  return enabled?(latest?.key===key?latest.state:loading):{phase:'off' as const,message:''};
 }
 export function useWeatherPreferences(){

@@ -3,16 +3,17 @@ import {parseWeather,type AirportOutlookWeather,type WeatherData,type WeatherLay
 export type WeatherLoad={phase:'ready';data:WeatherData}|{phase:'off'|'loading'|'paused';message:string}|{phase:'error';message:string;cached?:AirportOutlookWeather};
 export interface WeatherGate {notBefore:number;awaitingProvider?:boolean}
 /** One bounded request per enabled layer; the gate survives toggle changes. */
-export function startWeatherPolling(base:string,layer:WeatherLayer,gate:WeatherGate,onState:(state:WeatherLoad)=>void,region:WeatherRegionId='singapore'){
+export function createWeatherPolling(base:string,layer:WeatherLayer,gate:WeatherGate,onState:(state:WeatherLoad)=>void,region:WeatherRegionId='singapore'){
  const outlook=layer==='changi_outlook';
+ const malaysiaWind=layer==='wind_regional'&&region!=='singapore';
  const outlookRecheck=15000;
  const interval=layer==='wind'?60000:layer==='wind_regional'||outlook?900000:300000;
  const loading:WeatherLoad={phase:'loading',message:'Loading weather…'};
- let stopped=false,pending=false,timer:ReturnType<typeof setTimeout>|undefined,controller:AbortController|undefined;
+ let enabled=false,disposed=false,pending=false,timer:ReturnType<typeof setTimeout>|undefined,controller:AbortController|undefined;
  const hidden=()=>document.visibilityState==='hidden';
- const schedule=()=>{clearTimeout(timer);if(!stopped&&!hidden())timer=setTimeout(poll,Math.min(2147483647,Math.max(0,gate.notBefore-Date.now())))};
+ const schedule=()=>{clearTimeout(timer);if(enabled&&!hidden())timer=setTimeout(poll,Math.min(2147483647,Math.max(0,gate.notBefore-Date.now())))};
  const poll=async()=>{
-  if(stopped||pending||hidden())return;
+  if(!enabled||pending||hidden())return;
   if(Date.now()<gate.notBefore){schedule();return}
   gate.notBefore=Date.now()+(outlook?outlookRecheck:interval);
   if(outlook)gate.awaitingProvider=true;
@@ -35,28 +36,42 @@ export function startWeatherPolling(base:string,layer:WeatherLayer,gate:WeatherG
    const data=parseWeather(await response.json(),layer,region);
    if(!data)throw Error('Weather response unavailable.');
    delay=Math.max(interval,data.retry_after*1000);
-   if(!stopped&&!request.signal.aborted)onState({phase:'ready',data});
+   if(!disposed&&!request.signal.aborted)onState({phase:'ready',data});
   }catch(error){
    if(request.signal.reason!=='hidden'&&request.signal.reason!=='disposed'){
     delay=Math.max(delay,60000);
-    if(!stopped)onState({phase:'error',message:error instanceof Error&&!request.signal.aborted?error.message:'Weather request timed out.'});
+    if(!disposed)onState({phase:'error',message:error instanceof Error&&!request.signal.aborted?error.message:'Weather request timed out.'});
    }
   }finally{
    clearTimeout(deadline);pending=false;
    if(request.signal.reason!=='hidden'&&request.signal.reason!=='disposed'){
     gate.notBefore=Date.now()+delay;
     if(outlook)gate.awaitingProvider=awaitingProvider;
-    if(!stopped&&awaitingProvider)onState(loading);
+    if(!disposed&&awaitingProvider)onState(loading);
    }
    schedule();
   }
  };
  const visibility=()=>{
   clearTimeout(timer);
-  if(hidden()){controller?.abort('hidden');onState({phase:'paused',message:'Weather updates paused while this tab is hidden.'})}
-  else if(!pending){onState(loading);schedule()}
+  if(hidden()){
+   controller?.abort('hidden');
+   if(enabled)onState({phase:'paused',message:'Weather updates paused while this tab is hidden.'});
+  }else if(enabled&&!pending){onState(loading);schedule()}
  };
  document.addEventListener('visibilitychange',visibility);
- onState(loading);void poll();
- return ()=>{stopped=true;clearTimeout(timer);controller?.abort('disposed');document.removeEventListener('visibilitychange',visibility)};
+ return {
+  setEnabled(next:boolean){
+   enabled=next;
+   clearTimeout(timer);
+   if(enabled){
+    if(!pending||controller?.signal.aborted)onState(loading);
+    void poll();
+   }else if(!malaysiaWind)controller?.abort('disposed');
+  },
+  dispose(){
+   disposed=true;enabled=false;clearTimeout(timer);controller?.abort('disposed');
+   document.removeEventListener('visibilitychange',visibility);
+  },
+ };
 }

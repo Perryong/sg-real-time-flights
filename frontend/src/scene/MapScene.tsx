@@ -40,12 +40,21 @@ import { DarkMapProvider } from "./imagery";
 import {addRegionalWindLayer,createRadarLayerController} from "./weather";
 import type {RadarMapFrame} from "../data/rainviewer";
 import type {RegionalWindWeather} from "../data/weather";
-import {airportCodes,type Region} from "../data/regions";
+import {airportCodes,malaysiaWindAreas,type Region} from "../data/regions";
 import type { Journey } from "../journey/types";
 import { drawJourney, fitJourneyCamera, journeyPosition, markJourneyPoint } from "./journey";
+import { fitMapCamera } from "./cameraFit";
+import { windFootprint } from "./windField";
 
 const regionalZoomLimit = 3_000_000;
 const visibilityPosition = new Cartographic();
+const nationwideWindRims=malaysiaWindAreas.flatMap(area=>{
+  const {west,south,east,north}=windFootprint(area.id).bounds;
+  return Array.from({length:36},(_,i)=>{
+    const angle=i*Math.PI/18;
+    return Cartesian3.fromDegrees((west+east+(east-west)*Math.cos(angle))/2,(south+north+(north-south)*Math.sin(angle))/2);
+  });
+});
 
 function trackInView(rectangle: Rectangle, track: Track) {
   const { lon, lat } = track.latest;
@@ -59,7 +68,7 @@ function regionExtent(region:Region){
  return Rectangle.fromDegrees(region.lon-lonSpan,region.lat-latSpan,region.lon+lonSpan,region.lat+latSpan);
 }
 export type CameraAction = (
-  | { kind: "overview" | "north" | "in" | "out" | "runway" | "airport" | "pin" | "place"; id?: string }
+  | { kind: "overview" | "wind-overview" | "north" | "in" | "out" | "runway" | "airport" | "pin" | "place"; id?: string }
   | { kind: "locate"; id: string }
 ) & { nonce: number };
 
@@ -132,8 +141,24 @@ function usableMapViewport(canvas: HTMLCanvasElement) {
   return best;
 }
 
+function WindOverlay({viewer,field,reducedMotion,radarVisible}:{
+  viewer:Viewer;field:RegionalWindWeather;reducedMotion:boolean;radarVisible:boolean;
+}) {
+  const layer=useRef<ReturnType<typeof addRegionalWindLayer>|null>(null);
+  useEffect(()=>{
+    if(viewer.isDestroyed())return;
+    const wind=addRegionalWindLayer(viewer,field.points,reducedMotion,field.region);
+    layer.current=wind;
+    return()=>{wind.destroy();layer.current=null;};
+  },[viewer,field,reducedMotion]);
+  useEffect(()=>{
+    layer.current?.setRadarVisible(radarVisible);
+  },[viewer,field,reducedMotion,radarVisible]);
+  return null;
+}
 interface Props {
-  wind:RegionalWindWeather|null;
+  windFields:RegionalWindWeather[];
+  windOverview:boolean;
   radarFrame:RadarMapFrame|null;
   radarOpacity:number;
   onRadarError:(reason?:'missing')=>void;
@@ -175,14 +200,12 @@ export default function MapScene(props: Props) {
     latest = useRef(props),
     [ready, setReady] = useState(false);
   const radarLayer=useRef<ReturnType<typeof createRadarLayerController>|null>(null);
-  const windLayer=useRef<ReturnType<typeof addRegionalWindLayer>|null>(null);
   const journeyLayer = useRef<CustomDataSource | null>(null);
   const appliedJourneyFit = useRef(0);
   const journeyPoints = props.journey?.points;
   const hasJourneyPoints = Boolean(journeyPoints?.length);
   const selectedJourneyPoint = props.journeySelectedTime == null ? undefined :
     journeyPoints?.find(point => point.time === props.journeySelectedTime);
-  const radarVisible=props.radarFrame!==null;
   const orbitPointer = useRef<{ id: number; anchorX: number; anchorY: number } | null>(null);
   // Cesium can interpret a drag that returns to its starting point as a click.
   const suppressSelection = useRef(false);
@@ -240,16 +263,6 @@ export default function MapScene(props: Props) {
     media.addEventListener('change',change);
     return ()=>media.removeEventListener('change',change);
   },[]);
-  useEffect(()=>{
-    const viewer=viewerRef.current;
-    if(!ready||!viewer||viewer.isDestroyed()||!props.wind)return;
-    const wind=addRegionalWindLayer(viewer,props.wind.points,reducedMotion,props.wind.region);
-    windLayer.current=wind;
-    return()=>{wind.destroy();windLayer.current=null;};
-  },[ready,props.wind,reducedMotion]);
-  useEffect(()=>{
-    windLayer.current?.setRadarVisible(radarVisible);
-  },[ready,props.wind,reducedMotion,radarVisible]);
   useEffect(()=>{
     const viewer=viewerRef.current;
     if(!ready||!viewer||viewer.isDestroyed())return;
@@ -525,11 +538,11 @@ export default function MapScene(props: Props) {
     const color=Color.fromCssColorString('#c5f68c');
     const marker=v.entities.add({id:'regional-airport',position:Cartesian3.fromDegrees(airport.lon,airport.lat,2),
       point:{pixelSize:12,color,outlineColor:Color.BLACK,outlineWidth:2,disableDepthTestDistance:Number.POSITIVE_INFINITY},
-      label:{text:[airport.name,airportCodes(airport)].filter(Boolean).join('\n'),font:'bold 13px sans-serif',fillColor:color,
+      label:{text:props.windOverview ? (airport.iata ?? airport.icao ?? '') : [airport.name,airportCodes(airport)].filter(Boolean).join('\n'),font:'bold 13px sans-serif',fillColor:color,
         showBackground:true,backgroundColor:new Color(.05,.10,.14,.9),verticalOrigin:VerticalOrigin.BOTTOM,
         pixelOffset:new Cartesian2(0,-11),disableDepthTestDistance:Number.POSITIVE_INFINITY}});
     return ()=>{if(!v.isDestroyed())v.entities.remove(marker)};
-  },[props.region.airport,props.follow,ready]);
+  },[props.region.airport,props.windOverview,props.follow,ready]);
   useEffect(()=>{
     const v=viewerRef.current;if(!v||!ready)return;
     v.entities.removeById('observer-pin');
@@ -559,6 +572,7 @@ export default function MapScene(props: Props) {
     const v = viewerRef.current;
     if (!v || !ready) return;
     const { kind, id } = props.action;
+    if (kind === "wind-overview") return;
     v.trackedEntity = undefined;
     if (kind === "locate") {
       const aircraft = layer.current;
@@ -619,6 +633,31 @@ export default function MapScene(props: Props) {
       duration,
     });
   }, [props.action, ready]);
+  useEffect(() => {
+    const viewer=viewerRef.current;
+    if(!ready||!viewer||!props.windOverview||props.action.kind!=='wind-overview'||props.view!=='overhead'||props.follow)return;
+    const fit=(duration:number)=>{
+      if(viewer.isDestroyed())return;
+      viewer.resize();
+      if(!(viewer.camera.frustum instanceof PerspectiveFrustum))return;
+      const cameraView=fitMapCamera(nationwideWindRims,usableMapViewport(viewer.scene.canvas),viewer.camera.frustum);
+      if(cameraView){
+        viewer.trackedEntity=undefined;
+        viewer.camera.flyTo({...cameraView,duration});
+      }
+    };
+    fit(reducedMotion?0:.8);
+    let frame=0;
+    const resize=()=>{
+      cancelAnimationFrame(frame);
+      frame=requestAnimationFrame(()=>fit(0));
+    };
+    window.addEventListener('resize',resize);
+    return ()=>{
+      cancelAnimationFrame(frame);
+      window.removeEventListener('resize',resize);
+    };
+  },[ready,props.action,props.windOverview,props.view,props.follow,reducedMotion]);
   useEffect(()=>{
     const v=viewerRef.current;if(!v||!ready)return;
     const sky=props.view==='sky'&&!!props.observer;
@@ -642,9 +681,9 @@ export default function MapScene(props: Props) {
   useEffect(() => {
     const v = viewerRef.current;
     if (ready && v) {
-      v.scene.screenSpaceCameraController.maximumZoomDistance = hasJourneyPoints ? Number.POSITIVE_INFINITY : regionalZoomLimit;
+      v.scene.screenSpaceCameraController.maximumZoomDistance = hasJourneyPoints || props.windOverview ? Number.POSITIVE_INFINITY : regionalZoomLimit;
     }
-  }, [ready, hasJourneyPoints]);
+  }, [ready, hasJourneyPoints, props.windOverview]);
   useEffect(() => {
     const v = viewerRef.current;
     const request = props.journeyFitRequest ?? 0;
@@ -673,7 +712,8 @@ export default function MapScene(props: Props) {
       locateMapPoint(v, journeyPosition(selectedJourneyPoint));
     }
   }, [ready, props.journey?.id, selectedJourneyPoint?.time, props.journeyLocateRequest, props.follow, props.view]);
-  return (
+  const viewer=viewerRef.current;
+  return <>
     <div
       className={`map-canvas ${props.placing?'placing-pin':''}`}
       ref={container}
@@ -685,5 +725,7 @@ export default function MapScene(props: Props) {
       onPointerCancelCapture={endOrbit}
       onLostPointerCapture={endOrbit}
     />
-  );
+    {ready&&viewer&&props.windFields.map(field=><WindOverlay key={field.region??'singapore'} viewer={viewer}
+      field={field} reducedMotion={reducedMotion} radarVisible={props.radarFrame!==null}/>)}
+  </>;
 }

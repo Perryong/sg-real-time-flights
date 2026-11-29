@@ -61,7 +61,12 @@ function subscribeToCompactPanels(onChange: () => void) {
 const getCompactPanels = () => compactPanels.matches;
 
 export default function App() {
-  const [region,setRegion]=useState<RegionId>("singapore");
+  const [region,chooseRegion]=useState<RegionId>("singapore");
+  const [windOverview,setWindOverview]=useState(false);
+  const setRegion=(next:RegionId)=>{
+    chooseRegion(next);
+    setWindOverview(false);
+  };
   const [airportPickerOpen,setAirportPickerOpen]=useState(false);
   const feed = useTraffic(region);
   const activeRegion=getRegion(feed.mode==='live'?region:'singapore');
@@ -73,9 +78,15 @@ export default function App() {
   const weatherNow=Date.now()/1000;
   const rainViewer=useRainViewer(weatherUnavailable?undefined:malaysiaAirport,weather.radar,weatherNow);
   const radarEnabled=weather.radar&&!weatherUnavailable&&(!malaysiaAirport||rainViewer.coverage==='covered');
-  const wind=useWeatherLayer('wind_regional',weather.wind&&!weatherUnavailable,weatherRegion);
+  const windEnabled=weather.wind&&!weatherUnavailable;
+  const showNationwideWind=windEnabled&&windOverview&&!!malaysiaAirport;
+  const wind=useWeatherLayer('wind_regional',windEnabled&&!showNationwideWind,weatherRegion);
+  const peninsularWind=useWeatherLayer('wind_regional',showNationwideWind,'my-peninsular');
+  const eastWind=useWeatherLayer('wind_regional',showNationwideWind,'my-east');
+  const nationwideWind=showNationwideWind?{'my-peninsular':peninsularWind,'my-east':eastWind}:undefined;
+  const windFields=(nationwideWind?Object.values(nationwideWind):[wind]).flatMap(load=>
+    load.phase==='ready'&&load.data.layer==='wind_regional'&&weatherCurrent(load.data,weatherNow)?[load.data]:[]);
   const radar=useWeatherLayer('radar_wide',radarEnabled&&region==='singapore');
-  const regionalWind=wind.phase==='ready'&&wind.data.layer==='wind_regional'&&weatherCurrent(wind.data,weatherNow)?wind.data:null;
   const liveRadarFrame=radar.phase==='ready'&&radar.data.layer==='radar_wide'&&weatherCurrent(radar.data,weatherNow)?radar.data.radar:null;
   const playback=useRadarPlayback(radarEnabled,liveRadarFrame,weatherNow,weatherRegion,rainViewer.timeline);
   const compact = useSyncExternalStore(subscribeToCompactPanels, getCompactPanels);
@@ -264,7 +275,14 @@ export default function App() {
     setFollow(false);
     if (kind === "overview" || kind === "place" || kind === "pin" || kind === "airport") setView("overhead");
     if (kind === "runway") {completed.close();setRegion("singapore");setSelected(null);setView("3d");}
-    setAction((previous) => ({ kind, id, nonce: previous.nonce + 1 }));
+    setAction((previous) => ({ kind:kind==='overview'&&showNationwideWind?'wind-overview':kind, id, nonce: previous.nonce + 1 }));
+  };
+  const changeWindOverview=(enabled:boolean)=>{
+    setWindOverview(enabled);
+    setFollow(false);
+    setPlacing(false);
+    setView('overhead');
+    setAction(previous=>({kind:enabled?'wind-overview':'overview',nonce:previous.nonce+1}));
   };
   const adjustFollowOrbit = (orbitDelta: number, elevationDelta: number) => {
     setFollowCamera(camera => {
@@ -283,7 +301,7 @@ export default function App() {
     upstream?.newest_position_time != null
       ? Math.max(0, Math.floor(feed.now - upstream.newest_position_time))
       : null;
-  const replay = <RadarReplayControls playback={playback} windValidAt={regionalWind?.observed_at??null}/>;
+  const replay = <RadarReplayControls playback={playback} windValidAt={showNationwideWind?null:windFields[0]?.observed_at??null}/>;
   const showPastRain = activePanel !== "weather" && playback.showHistoryBanner;
   return (
     <div
@@ -337,7 +355,8 @@ export default function App() {
             journeySelectedTime={journeyTime}
             journeyLocateRequest={journeyLocateRequest}
             journeyFitRequest={fitRequest.id === journey?.id ? fitRequest.nonce : undefined}
-            wind={regionalWind}
+            windFields={windFields}
+            windOverview={showNationwideWind}
             radarFrame={playback.frame}
             radarOpacity={weather.opacity}
             onRadarError={playback.onError}
@@ -512,8 +531,18 @@ export default function App() {
             hidden={!follow && activePanel !== "weather"}
             compact={compact}
             preferences={weather}
-            onChange={setWeather}
+            onChange={next=>{
+              if(showNationwideWind&&!next.wind)changeWindOverview(false);
+              setWeather(next);
+            }}
             wind={wind}
+            nationwideWind={nationwideWind}
+            onToggleNationwideWind={()=>{
+              if(!weather.wind)setWeather({...weather,wind:true});
+              setActivePanel("weather");
+              setLayers(false);
+              changeWindOverview(!showNationwideWind);
+            }}
             radar={radar}
             region={weatherRegion}
             rainViewerCoverage={rainViewer.coverage}

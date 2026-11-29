@@ -1,4 +1,4 @@
-import {getRegion, type WeatherRegionId} from '../data/regions';
+import {getRegion, getWindArea, type WeatherRegionId} from '../data/regions';
 import type {WindPoint} from '../data/weather';
 import {WIND_SPEED_STOPS} from '../data/windScale';
 
@@ -12,8 +12,8 @@ type WindField = ReturnType<typeof windFootprint> & {cells:Cell[];isolated:WindP
 const radians=Math.PI/180;
 const earthRadius=6371;
 
-function windFootprint(region:WeatherRegionId) {
-  const center=getRegion(region);
+export function windFootprint(region:WeatherRegionId) {
+  const center=getWindArea(region)??getRegion(region);
   const angularRadius=center.radius/earthRadius;
   const centerCos=Math.cos(center.lat*radians);
   const longitudeSpan=Math.asin(Math.sin(angularRadius)/centerCos)/radians;

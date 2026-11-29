@@ -1,0 +1,4 @@
+[
+  {"id": "my-peninsular", "name": "Peninsular Malaysia", "lat": 4, "lon": 101.75, "radius": 620, "spacing": 260},
+  {"id": "my-east", "name": "East Malaysia", "lat": 4.15, "lon": 114.5, "radius": 780, "spacing": 330}
+]

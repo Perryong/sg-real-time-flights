@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import {afterEach,expect,it,vi} from 'vitest';
-import {cleanup,fireEvent,render,screen} from '@testing-library/react';
+import {cleanup,fireEvent,render,screen,within} from '@testing-library/react';
 import WeatherControls from './WeatherControls';
 import type {RegionalWindWeather} from '../data/weather';
 import {useRadarPlayback} from '../hooks/useRadarPlayback';
@@ -55,4 +55,34 @@ it('adds a delay notice beside the displayed Malaysia composite time when update
  expect(screen.queryByText(/Updates delayed/)).toBeNull();
  fireEvent.click(screen.getByRole('button',{name:'Install image'}));
  expect(screen.getByText('15:30 MYT').closest('p')?.textContent).toBe('15:30 MYT · Updates delayed');
+});
+
+it('offers nationwide wind even when local wind is off and only in Malaysia',()=>{
+ const onToggle=vi.fn();
+ const view=render(<WeatherControls {...props} preferences={{...props.preferences,wind:false}} region="my-wmkk" onToggleNationwideWind={onToggle}/>);
+ fireEvent.click(screen.getByRole('button',{name:'Nationwide wind'}));
+ expect(onToggle).toHaveBeenCalledOnce();
+ expect(screen.getByRole('button',{name:'Wind'}).getAttribute('aria-pressed')).toBe('false');
+ view.rerender(<WeatherControls {...props} onToggleNationwideWind={onToggle}/>);
+ expect(screen.queryByRole('button',{name:'Nationwide wind'})).toBeNull();
+});
+
+it('shows separate model status for each nationwide field and offers a return to airport wind',()=>{
+ const onToggle=vi.fn();
+ const nationwideWind={
+  'my-peninsular':{phase:'ready' as const,data:{...data,region:'my-peninsular' as const}},
+  'my-east':{phase:'loading' as const,message:'Loading weather…'},
+ };
+ const view=render(<WeatherControls {...props} region="my-wmkk" nationwideWind={nationwideWind} onToggleNationwideWind={onToggle}/>);
+ const peninsular=screen.getByText('Peninsular Malaysia').parentElement!;
+ const east=screen.getByText('East Malaysia').parentElement!;
+ expect(within(peninsular).getByRole('status').textContent).toMatch(/^Model valid .* MYT/);
+ expect(within(east).getByRole('status').textContent).toBe('Loading weather…');
+ view.rerender(<WeatherControls {...props} region="my-wmkk" nationwideWind={{
+  ...nationwideWind,'my-east':{phase:'ready',data:{...data,state:'stale',region:'my-east'}},
+ }} onToggleNationwideWind={onToggle}/>);
+ expect(within(peninsular).getByRole('status').textContent).toMatch(/^Model valid .* MYT/);
+ expect(within(east).getByRole('status').textContent).toBe('Out of date. Overlay hidden.');
+ fireEvent.click(screen.getByRole('button',{name:'Airport wind'}));
+ expect(onToggle).toHaveBeenCalledOnce();
 });
