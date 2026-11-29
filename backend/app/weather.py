@@ -9,6 +9,7 @@ import uuid
 from email.utils import parsedate_to_datetime
 from functools import cache
 from pathlib import Path
+from sys import float_info
 
 import httpx
 from fastapi import APIRouter, Request
@@ -21,8 +22,13 @@ from datetime import datetime, timezone, timedelta
 import math
 from urllib.parse import urlsplit
 
-INTERVAL = {'wind': 60, 'radar': 300, 'wind_regional': 900, 'radar_wide': 300, 'radar_history': 300, 'changi_outlook': 900}
-FRESH_AGE = {'wind': 600, 'radar': 900, 'wind_regional': 1800, 'radar_wide': 900, 'radar_history': 600}
+INTERVAL = {'wind': 60, 'radar': 300, 'wind_regional': 900, 'radar_wide': 300, 'radar_history': 300,
+            'changi_outlook': 900, 'changi_rainfall': 300}
+FRESH_AGE = {'wind': 600, 'radar': 900, 'wind_regional': 1800, 'radar_wide': 900, 'radar_history': 600,
+             'changi_rainfall': 600}
+CHANGI_RAIN_STATION = 'S24'
+RAINFALL_READING_TYPE = 'TB1 Rainfall 5 Minute Total F'
+RAINFALL_FUTURE_TOLERANCE = 30
 RADAR_HOST = 'dgs-backend-app-assets-production.s3.ap-southeast-1.amazonaws.com'
 OPEN_METEO_URL = 'https://api.open-meteo.com/v1/forecast'
 LOCAL_TIME = timezone(timedelta(hours=8))
@@ -31,6 +37,7 @@ URLS = {
     'direction': 'https://api-open.data.gov.sg/v2/real-time/api/wind-direction',
     'radar': 'https://api-open.data.gov.sg/v2/real-time/api/weather-radar-images/70km',
     'radar_wide': 'https://api-open.data.gov.sg/v2/real-time/api/weather-radar-images/480km',
+    'changi_rainfall': 'https://api-open.data.gov.sg/v2/real-time/api/rainfall',
     'wind_regional': OPEN_METEO_URL,
     'changi_outlook': OPEN_METEO_URL,
 }
@@ -138,6 +145,8 @@ def empty_layer_data(layer, now=None, area=SINGAPORE_AREA):
         return {'range_km': 480, **history_window(now), 'frames': [], 'expected_frames': 13}
     if layer == 'changi_outlook':
         return {'source': 'Open-Meteo', 'location': area.location, 'current': dict.fromkeys(OUTLOOK_CURRENT), 'daily': []}
+    if layer == 'changi_rainfall':
+        return {'rainfall_mm': None}
     return {'radar': None, **({'range_km': 480} if layer == 'radar_wide' else {})}
 
 
@@ -197,13 +206,23 @@ def validate_frame(frame, now, area=SINGAPORE_AREA):
         if frame.get('region', SINGAPORE_AREA.id) != area.id: raise ValueError('Cached weather region does not match request')
         number(frame['retry_after'], 0, 315360000)
         if frame['message'] is not None and not isinstance(frame['message'], str): raise ValueError()
-        if frame['observed_at'] is not None: number(frame['observed_at'], 0, now+60)
+        if frame['observed_at'] is not None:
+            tolerance = RAINFALL_FUTURE_TOLERANCE if layer == 'changi_rainfall' else 60
+            number(frame['observed_at'], 0, now + tolerance)
         if frame['fetched_at'] is not None: number(frame['fetched_at'], 0, now+60)
         if layer == 'radar_history':
             validate_history(frame, now)
             return
         if layer == 'changi_outlook':
             validate_outlook(frame, area)
+            return
+        if layer == 'changi_rainfall':
+            if frame['state'] == 'unavailable':
+                if frame['rainfall_mm'] is not None: raise ValueError('Unavailable rainfall must have no amount')
+            else:
+                if frame['observed_at'] is None or frame['fetched_at'] is None:
+                    raise ValueError('Rainfall observation timestamps are missing')
+                number(frame['rainfall_mm'], 0, float_info.max)
             return
         if frame['state'] != 'unavailable' and (frame['observed_at'] is None or frame['fetched_at'] is None
                 or not frame['stations' if layer == 'wind' else 'points' if layer == 'wind_regional' else 'radar']):
@@ -469,6 +488,29 @@ def normalize_outlook(payload, now, area):
     return result
 
 
+def normalize_changi_rainfall(payload, now):
+    try:
+        data = data_body(payload)
+        if data['readingUnit'] != 'mm' or data['readingType'] != RAINFALL_READING_TYPE:
+            raise ValueError('Unsupported rainfall units or interval')
+        groups = data['readings']
+        if not isinstance(groups, list) or not groups:
+            raise ValueError('Rainfall readings are missing')
+        observations = [(timestamp(group['timestamp']), group) for group in groups]
+        latest = max(at for at, _ in observations)
+        group, = (group for at, group in observations if at == latest)
+        observed = number(latest, 0, now + RAINFALL_FUTURE_TOLERANCE)
+        readings = group['data']
+        if not isinstance(readings, list):
+            raise ValueError('Invalid rainfall readings')
+        reading, = (entry for entry in readings if isinstance(entry, dict) and entry.get('stationId') == CHANGI_RAIN_STATION)
+        result = envelope('changi_rainfall', now, observed)
+        result['rainfall_mm'] = number(reading['value'], 0, float_info.max)
+        return render(result, now)
+    except (KeyError, TypeError, OverflowError, OSError):
+        raise ValueError('Invalid rainfall response') from None
+
+
 def normalize_radar(payload, now, layer='radar'):
     try:
         data = data_body(payload); bounds = data['boundaryBox']
@@ -551,7 +593,7 @@ local payload = redis.call('GET', KEYS[1] .. ':data') or ''
 if redis.call('EXISTS', KEYS[1] .. ':denied') == 1 then return {'cached', payload, '86400'} end
 local retry = tonumber(redis.call('GET', KEYS[1] .. ':retry') or '0')
 if retry > now then
-  if ARGV[6] == 'changi_outlook' and payload == '' and redis.call('EXISTS', KEYS[1] .. ':lease') == 1 then
+  if ARGV[6] == '1' and payload == '' and redis.call('EXISTS', KEYS[1] .. ':lease') == 1 then
     return {'pending'}
   end
   return {'cached', payload, tostring(retry-now)}
@@ -591,7 +633,7 @@ class WeatherLimited(Exception):
     def __init__(self, retry_after=60): self.retry_after = retry_after
 
 
-class OutlookPending(Exception):
+class WeatherPending(Exception):
     pass
 
 
@@ -627,13 +669,15 @@ class WeatherCache(RedisCache):
         end = start.replace(year=start.year+1, month=1) if start.month == 12 else start.replace(month=start.month+1)
         token = uuid.uuid4().hex
         digest = hashlib.sha256((self.secret+viewer).encode()).hexdigest()[:24]
+        wait_for_cold_refresh = self.layer in ('changi_outlook', 'changi_rainfall')
         result = await self.command('EVAL', CLAIM, 3, self.prefix, self.rate_prefix,
                                     self.rate_prefix + ':month:' + start.strftime('%Y-%m'),
                                     digest, token, int(start.timestamp()), int(end.timestamp()),
-                                    max(300, INTERVAL[self.layer]), self.layer, self.provider_units)
+                                    max(300, INTERVAL[self.layer]), '1' if wait_for_cold_refresh else '0',
+                                    self.provider_units)
         if not isinstance(result, list) or not result: raise CacheUnavailable()
         if result[0] == 'limited': raise WeatherLimited(int(result[1]))
-        if result[0] == 'pending': raise OutlookPending()
+        if result[0] == 'pending': raise WeatherPending()
         if result[0] not in ('refresh', 'cached') or len(result) != 3: raise CacheUnavailable()
         try:
             if len(result[1]) > 100_000: raise ValueError()
@@ -719,6 +763,8 @@ class WeatherFeed:
                     frame = normalize_regional_wind(await self.fetch(layer), self.clock(), area)
                 elif layer == 'changi_outlook':
                     frame = normalize_outlook(await self.fetch(layer), self.clock(), area)
+                elif layer == 'changi_rainfall':
+                    frame = normalize_changi_rainfall(await self.fetch(layer), self.clock())
                 elif layer == 'radar_history':
                     now = self.clock()
                     window = history_window(now)
@@ -736,7 +782,8 @@ class WeatherFeed:
             if isinstance(error, ProviderFailure):
                 retry = max(retry, error.retry_after or 0)
                 denied, message = error.denied, error.message
-            last = previous.get('frame') or envelope(layer, self.clock(), area=area)
+            last = previous.get('frame') if layer != 'changi_rainfall' else None
+            last = last or envelope(layer, self.clock(), area=area)
             frame = dict(last) if layer == 'changi_outlook' else render(last, self.clock(), area)
             if frame['state'] == 'fresh': frame['state'] = 'stale'
             frame['message'] = message
@@ -763,7 +810,7 @@ async def weather(request: Request):
     if area is None or len(query.getlist('region')) > 1:
         return JSONResponse({'error': 'Choose a region supported by this weather layer'}, status_code=400, headers=headers)
     if area != SINGAPORE_AREA and layer not in MODEL_LAYERS:
-        type_name = 'Observed wind' if layer == 'wind' else 'Rain radar'
+        type_name = {'wind': 'Observed wind', 'changi_rainfall': 'Changi rainfall'}.get(layer, 'Rain radar')
         frame = envelope(layer, time.time(), message=f'{type_name} is unavailable for {area.name}', area=area)
         return JSONResponse(frame, status_code=503, headers={**headers, 'Retry-After': str(frame['retry_after'])})
     viewer = request.headers.get('x-vercel-forwarded-for') if os.getenv('VERCEL') else request.client.host if request.client else 'unknown'
@@ -774,9 +821,10 @@ async def weather(request: Request):
             frame = await WeatherFeed(cache, client).snapshot(viewer or 'unknown')
             return JSONResponse(frame, headers={**headers, 'X-Response-Time': str(time.time()),
                                                 'Vercel-CDN-Cache-Control': 'public, s-maxage=15'})
-        except OutlookPending:
+        except WeatherPending:
             location = 'Changi' if area == SINGAPORE_AREA else area.name
-            frame = envelope(layer, time.time(), message=f'Loading the shared {location} outlook', area=area)
+            detail = 'Changi rainfall observation' if layer == 'changi_rainfall' else f'{location} outlook'
+            frame = envelope(layer, time.time(), message=f'Loading the shared {detail}', area=area)
             frame['retry_after'] = 15
             return JSONResponse(frame, status_code=202, headers={**headers, 'Retry-After': '15'})
         except WeatherLimited as error:
