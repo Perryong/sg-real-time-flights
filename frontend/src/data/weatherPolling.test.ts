@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
-import {startWeatherPolling} from './weatherPolling';
+import {createWeatherPolling} from './weatherPolling';
+function startWeatherPolling(...args:Parameters<typeof createWeatherPolling>){
+ const poller=createWeatherPolling(...args);
+ poller.setEnabled(true);
+ return poller.dispose;
+}
 const payload={layer:'wind',state:'fresh',observed_at:1700000000,fetched_at:1700000000,retry_after:60,message:null,stations:[]};
 beforeEach(()=>{vi.useFakeTimers();vi.setSystemTime(1700000000000);vi.spyOn(document,'visibilityState','get').mockReturnValue('visible')});
 afterEach(()=>{vi.restoreAllMocks();vi.unstubAllGlobals();vi.useRealTimers()});

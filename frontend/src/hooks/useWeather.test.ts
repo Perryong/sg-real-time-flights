@@ -56,3 +56,38 @@ it('checks the selected airport immediately without carrying over Changi outlook
  expect(fetcher.mock.calls[1][0]).toBe('/api/weather?layer=changi_outlook&region=my-wmkk');
  expect(hook.result.current).toEqual({phase:'error',message:'Weather temporarily unavailable.'});
 });
+it('retains a nationwide Retry-After received while closed and stops subsequent checks on exit',async()=>{
+ vi.useFakeTimers();vi.spyOn(document,'visibilityState','get').mockReturnValue('visible');
+ let resolveFirst!:(response:Response)=>void;
+ const first=new Promise<Response>(resolve=>{resolveFirst=resolve});
+ const fetcher=vi.fn().mockReturnValueOnce(first).mockResolvedValue(new Response(null,{status:503}));
+ vi.stubGlobal('fetch',fetcher);
+ const hook=renderHook(({enabled})=>useWeatherLayer('wind_regional',enabled,'my-east'),{initialProps:{enabled:true}});
+ hook.rerender({enabled:false});
+ await act(async()=>resolveFirst(new Response(null,{status:429,headers:{'Retry-After':'1800'}})));
+ expect(hook.result.current.phase).toBe('off');
+ hook.rerender({enabled:true});
+ expect(hook.result.current).toEqual({phase:'error',message:'Weather request limit reached. Retrying later.'});
+ await act(()=>vi.advanceTimersByTimeAsync(1_799_999));
+ expect(fetcher).toHaveBeenCalledTimes(1);
+ await act(()=>vi.advanceTimersByTimeAsync(1));
+ expect(fetcher).toHaveBeenCalledTimes(2);
+ hook.rerender({enabled:false});
+ await act(()=>vi.advanceTimersByTimeAsync(1_800_000));
+ expect(fetcher).toHaveBeenCalledTimes(2);
+});
+it('aborts a pending nationwide request when the tab goes hidden after leaving the view',async()=>{
+ vi.useFakeTimers();const visibility=vi.spyOn(document,'visibilityState','get').mockReturnValue('visible');
+ const fetcher=vi.fn((_url:string,{signal}:RequestInit)=>new Promise<Response>((_resolve,reject)=>{
+  signal?.addEventListener('abort',()=>reject(signal.reason),{once:true});
+ }));
+ vi.stubGlobal('fetch',fetcher);
+ const hook=renderHook(({enabled})=>useWeatherLayer('wind_regional',enabled,'my-peninsular'),{initialProps:{enabled:true}});
+ const signal=fetcher.mock.calls[0][1].signal;
+ hook.rerender({enabled:false});expect(signal?.aborted).toBe(false);
+ await act(async()=>{visibility.mockReturnValue('hidden');document.dispatchEvent(new Event('visibilitychange'))});
+ expect(signal?.aborted).toBe(true);
+ act(()=>{visibility.mockReturnValue('visible');document.dispatchEvent(new Event('visibilitychange'))});
+ await act(()=>vi.advanceTimersByTimeAsync(1_800_000));
+ expect(fetcher).toHaveBeenCalledTimes(1);
+});

@@ -224,6 +224,42 @@ async function windPixelBands(page: Page, before: Buffer, after: Buffer) {
   }, [before.toString("base64"), after.toString("base64")]);
 }
 
+test("keeps an in-flight nationwide wind request across an airport wind round trip", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const requests = await serveRegions(page);
+  const east = windAreas.find(area => area.id === "my-east")!;
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let eastRequests = 0;
+  await page.route("**/api/weather?*region=my-east", async route => {
+    eastRequests++;
+    started.resolve();
+    await release.promise;
+    const now = Math.floor(Date.now() / 1000);
+    await route.fulfill({ json: {
+      layer: "wind_regional", region: east.id, state: "fresh", observed_at: now, fetched_at: now,
+      retry_after: 900, message: null, kind: "model", source: "Open-Meteo", height_m: 10,
+      coverage_km: east.radius, points: modelPoints(east, 6),
+    } });
+  });
+  await page.goto("./");
+  await page.getByLabel("Airspace region", { exact: true }).selectOption("malaysia");
+  await chooseAirport(page, "WBGZ");
+  await page.getByRole("group", { name: "Map panels" }).getByRole("button", { name: "Weather" }).click();
+  const weather = page.getByRole("region", { name: "Weather layers" });
+  const nationwide = weather.getByRole("button", { name: "Nationwide wind", exact: true });
+  const eastStatus = weather.getByText(east.name, { exact: true }).locator("..").getByRole("status");
+  await nationwide.click();
+  await started.promise;
+  await weather.getByRole("button", { name: "Airport wind", exact: true }).click();
+  await expect(weather.getByRole("status").filter({ hasText: "1 model point" })).toBeVisible();
+  await nationwide.click();
+  release.resolve();
+  await expect(eastStatus).toContainText("21 model points");
+  expect(eastRequests).toBe(1);
+  expect(requests.filter(key => key === "my-wbgz/wind_regional")).toHaveLength(1);
+});
+
 for (const device of ["desktop", "phone"] as const) {
   test.describe(device, () => {
     const phone = device === "phone";
