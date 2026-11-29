@@ -3,7 +3,7 @@ import {loadRainViewerCoverage,loadRainViewerManifest,rainViewerFrames,rainViewe
 import type {MalaysiaAirport} from '../data/regions';
 
 export type RainViewerCoverage='checking'|'covered'|'outside'|'error';
-export type RainViewerTimeline={phase:'ready';frames:RainViewerFrame[]}|{phase:'loading'|'error';message:string};
+export type RainViewerTimeline={phase:'ready';frames:RainViewerFrame[];revision:object}|{phase:'loading'|'error';message:string};
 
 export function useRainViewer(airport:MalaysiaAirport|undefined,enabled:boolean,now:number){
  const [coverageResult,setCoverage]=useState<{airport:MalaysiaAirport;status:RainViewerCoverage}|null>(null);
@@ -42,7 +42,7 @@ export function useRainViewer(airport:MalaysiaAirport|undefined,enabled:boolean,
  const timeline=useMemo<RainViewerTimeline>(()=>{
   if(active&&airport&&manifest){
    const frames=rainViewerFrames(manifest,airport,second);
-   if(frames.length)return {phase:'ready',frames};
+   if(frames.length)return {phase:'ready',frames,revision:manifest};
   }
   return failed||manifest?{phase:'error',message:rainViewerUnavailable}:{phase:'loading',message:'Loading radar…'};
  },[active,airport,manifest,failed,second]);

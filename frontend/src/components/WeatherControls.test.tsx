@@ -44,7 +44,7 @@ it('disables the radar at a Malaysian airport outside the coverage mask',()=>{
 it('adds a delay notice beside the displayed Malaysia composite time when updates are old',()=>{
  const observedAt=now-1800;
  function LiveRadar(){
-  const playback=useRadarPlayback(true,null,now,'my-wmkj',{phase:'ready',frames:[{
+  const playback=useRadarPlayback(true,null,now,'my-wmkj',{phase:'ready',revision:{},frames:[{
    source:'rainviewer',region:'my-wmkj',centerLat:1.64,west:101,south:0,east:106,north:4,
    url:'https://tilecache.rainviewer.com/sample.png',observed_at:observedAt,expires_at:now+1800,
   }]});

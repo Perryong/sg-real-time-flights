@@ -56,7 +56,7 @@ it('loops actual frames and pauses when a rolling window drops the selection',()
 
 it('clears the displayed time and replay immediately when a new airport has the same frame times',()=>{
  const h=renderHook(({region}:{region:MalaysiaRegionId})=>{
-  const timeline:RainViewerTimeline={phase:'ready',frames:frames.map(frame=>({...frame,region,source:'rainviewer',centerLat:1.64,url:`${frame.url}?region=${region}`}))};
+  const timeline:RainViewerTimeline={phase:'ready',revision:{},frames:frames.map(frame=>({...frame,region,source:'rainviewer',centerLat:1.64,url:`${frame.url}?region=${region}`}))};
   return useRadarPlayback(true,null,frames[2].observed_at,region,timeline);
  },{initialProps:{region:'my-wmkj'}});
  act(()=>h.result.current.enter());act(()=>h.result.current.onReady(frames[0].observed_at));
@@ -72,7 +72,7 @@ it('clears the displayed time and replay immediately when a new airport has the 
 });
 
 it('skips a missing RainViewer image without assigning it the displayed frame time',()=>{
- const timeline:RainViewerTimeline={phase:'ready',frames:frames.map(frame=>({...frame,region:'my-wmkj',source:'rainviewer',centerLat:1.64}))};
+ const timeline:RainViewerTimeline={phase:'ready',revision:{},frames:frames.map(frame=>({...frame,region:'my-wmkj',source:'rainviewer',centerLat:1.64}))};
  const h=renderHook(()=>useRadarPlayback(true,null,now,'my-wmkj',timeline));
  act(()=>h.result.current.enter());act(()=>h.result.current.onReady(frames[0].observed_at));
  act(()=>h.result.current.seek(1));act(()=>h.result.current.onError('missing'));
@@ -83,9 +83,29 @@ it('skips a missing RainViewer image without assigning it the displayed frame ti
 });
 
 it('shows the latest usable rain composite when newer timestamps have gaps',()=>{
- const timeline:RainViewerTimeline={phase:'ready',frames:frames.map(frame=>({...frame,region:'my-wmkj',source:'rainviewer',centerLat:1.64}))};
+ const timeline:RainViewerTimeline={phase:'ready',revision:{},frames:frames.map(frame=>({...frame,region:'my-wmkj',source:'rainviewer',centerLat:1.64}))};
  const h=renderHook(()=>useRadarPlayback(true,null,now,'my-wmkj',timeline));
  expect(h.result.current.frame?.observed_at).toBe(frames[2].observed_at);
  act(()=>h.result.current.onError('missing'));
  expect(h.result.current.frame?.observed_at).toBe(frames[1].observed_at);
+});
+
+it('retries a temporarily unavailable RainViewer image when the manifest refreshes',()=>{
+ const rainFrames=frames.map(frame=>({...frame,region:'my-wmkj' as const,source:'rainviewer' as const,centerLat:1.64}));
+ const revision={};
+ const h=renderHook(({refresh,time})=>useRadarPlayback(true,null,time,'my-wmkj',{
+  phase:'ready',frames:[...rainFrames],revision:refresh,
+ }),{initialProps:{refresh:revision,time:now}});
+ const latest=rainFrames[2];
+ expect(h.result.current.frame).toEqual(latest);
+ act(()=>h.result.current.onError());
+ expect(h.result.current.frame).toBeNull();
+ expect(h.result.current.liveStatus).toBe('Radar temporarily unavailable.');
+ h.rerender({refresh:revision,time:now+1});
+ expect(h.result.current.frame).toBeNull();
+ h.rerender({refresh:{},time:now+120});
+ expect(h.result.current.frame).toEqual(latest);
+ expect(h.result.current.displayedAt).toBeNull();
+ act(()=>h.result.current.onReady(latest.observed_at));
+ expect(h.result.current.displayedAt).toBe(latest.observed_at);
 });

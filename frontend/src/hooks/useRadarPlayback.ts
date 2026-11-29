@@ -11,11 +11,11 @@ interface PlaybackState {
  playing:boolean;
  selectedAt:number|null;
  displayed:{at:number;url:string;historical:boolean}|null;
- failedUrl:string|null;
+ failedImage:{url:string;revision:object|null}|null;
  missing:ReadonlySet<string>;
 }
 const initialState=(scope:WeatherRegionId|null):PlaybackState=>({
- session:{scope},mode:'live',playing:false,selectedAt:null,displayed:null,failedUrl:null,missing:new Set(),
+ session:{scope},mode:'live',playing:false,selectedAt:null,displayed:null,failedImage:null,missing:new Set(),
 });
 const emptyFrames:RadarMapFrame[]=[];
 
@@ -27,7 +27,7 @@ export function useRadarPlayback(enabled:boolean,liveFrame:RadarFrame|null,now:n
   state=initialState(scope);
   setState(state);
  }
- const {session,mode,playing,selectedAt,displayed,failedUrl,missing}=state;
+ const {session,mode,playing,selectedAt,displayed,failedImage,missing}=state;
  const [visible,setVisible]=useState(()=>document.visibilityState!=='hidden');
  const history=useWeatherLayer('radar_history',enabled&&!malaysia&&mode==='history');
  const data=history.phase==='ready'&&history.data.layer==='radar_history'?history.data:null;
@@ -44,7 +44,8 @@ export function useRadarPlayback(enabled:boolean,liveFrame:RadarFrame|null,now:n
  },0);
  const current=malaysia?frames.at(-1)??null:liveFrame;
  const desired=enabled?(mode==='history'?frames[index]??null:current):null;
- const imageError=!!desired&&desired.url===failedUrl;
+ const revision=malaysia&&rainViewer?.phase==='ready'?rainViewer.revision:null;
+ const imageError=!!desired&&failedImage?.url===desired.url&&failedImage.revision===revision;
  const frame=imageError?null:desired;
  const desiredUrl=desired?.url;
  const onReady=useCallback((at:number|null)=>setState(previous=>{
@@ -55,12 +56,12 @@ export function useRadarPlayback(enabled:boolean,liveFrame:RadarFrame|null,now:n
  }),[session,mode,desiredUrl]);
  const onError=useCallback((reason?:'missing')=>setState(previous=>{
   if(previous.session!==session||!desired)return previous;
-  if(!malaysia||reason!=='missing')return {...previous,failedUrl:desired.url,playing:false};
+  if(!malaysia||reason!=='missing')return {...previous,failedImage:{url:desired.url,revision},playing:false};
   const remaining=frames.filter(candidate=>candidate.url!==desired.url);
   const absent=new Set(candidates.filter(candidate=>candidate.url===desired.url||previous.missing.has(candidate.url)).map(candidate=>candidate.url));
   const next=remaining.find(candidate=>candidate.observed_at>desired.observed_at)??remaining[0];
   return {...previous,missing:absent,selectedAt:mode==='history'?next?.observed_at??null:null,playing:previous.playing&&remaining.length>1};
- }),[session,malaysia,mode,desiredUrl,desired?.observed_at,frames,candidates]);
+ }),[session,malaysia,mode,desiredUrl,desired?.observed_at,frames,candidates,revision]);
  const nearestAt=frames[index]?.observed_at??null;
  useEffect(()=>{
   if(mode==='history'&&selectedIndex<0)setState(previous=>
@@ -82,8 +83,8 @@ export function useRadarPlayback(enabled:boolean,liveFrame:RadarFrame|null,now:n
   const timer=setTimeout(()=>setState(previous=>previous.session===session?{...previous,selectedAt:nextAt}:previous),2000);
   return()=>clearTimeout(timer);
  },[enabled,mode,playing,visible,loaded,nextAt,displayed?.at,session]);
- const enter=()=>{if(enabled)setState(previous=>({...previous,mode:'history',selectedAt:null,playing:false,failedUrl:null}));};
- const returnLive=()=>setState(previous=>({...previous,mode:'live',selectedAt:null,playing:false,failedUrl:null}));
+ const enter=()=>{if(enabled)setState(previous=>({...previous,mode:'history',selectedAt:null,playing:false,failedImage:null}));};
+ const returnLive=()=>setState(previous=>({...previous,mode:'live',selectedAt:null,playing:false,failedImage:null}));
  const seek=(i:number)=>{if(Number.isInteger(i)&&frames[i])setState(previous=>({...previous,selectedAt:frames[i].observed_at,playing:false}));};
  const togglePlay=()=>{
   if(playing||(enabled&&visible&&mode==='history'&&frames.length>1&&loaded))setState(previous=>({...previous,playing:!previous.playing}));
