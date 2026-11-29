@@ -1,4 +1,4 @@
-import {getRegion,type Region,type WeatherRegionId} from './regions';
+import {getRegion,getWindArea,type Region,type WeatherRegionId} from './regions';
 
 export type WeatherLayer = 'wind' | 'radar' | 'wind_regional' | 'radar_wide' | 'radar_history' | 'changi_outlook';
 export interface WeatherEnvelope {
@@ -76,7 +76,7 @@ function parsePoint(value:unknown):WindPoint|null {
  if(typeof id!=='string'||!id||!finite(lat)||Math.abs(lat)>90||!finite(lon)||Math.abs(lon)>180||!finite(speed_mps)||speed_mps<0||speed_mps>103||!finite(from_deg)||from_deg<0||from_deg>360)return null;
  return {id,lat,lon,speed_mps,from_deg};
 }
-function inRegionalCoverage(point:WindPoint,center:Region):boolean {
+function inRegionalCoverage(point:WindPoint,center:Pick<Region,'lat'|'lon'|'radius'>):boolean {
  const rad=Math.PI/180;
  const a=Math.sin((point.lat-center.lat)*rad/2)**2+Math.cos(center.lat*rad)*Math.cos(point.lat*rad)*Math.sin((point.lon-center.lon)*rad/2)**2;
  return 6371.0088*2*Math.asin(Math.sqrt(Math.min(1,a)))<=center.radius+5;
@@ -101,7 +101,8 @@ export function parseWeather(value:unknown,layer:WeatherLayer,region:WeatherRegi
  if(!record(value)||value.layer!==layer)return null;
  if(value.region!==region&&(region!=='singapore'||value.region!==undefined))return null;
  const center=getRegion(region);
- if(region!=='singapore'&&!center.airport)return null;
+ const area=layer==='wind_regional'?getWindArea(region):undefined;
+ if(region!=='singapore'&&!center.airport&&!area)return null;
  const {state,observed_at,fetched_at,retry_after,message}=value;
  if((state!=='fresh'&&state!=='stale'&&state!=='unavailable')||!timestamp(observed_at)||!timestamp(fetched_at)||!finite(retry_after)||retry_after<0||retry_after>86400||(message!==null&&typeof message!=='string'))return null;
  const envelope:WeatherEnvelope={state,observed_at,fetched_at,retry_after,message,...(value.region===region?{region}:{})};
@@ -117,14 +118,15 @@ export function parseWeather(value:unknown,layer:WeatherLayer,region:WeatherRegi
   return {layer,...envelope,stations};
  }
  if(layer==='wind_regional'){
-  if(value.kind!=='model'||value.source!=='Open-Meteo'||value.height_m!==10||value.coverage_km!==center.radius||!Array.isArray(value.points)||value.points.length>81)return null;
+  const footprint=area??center;
+  if(value.kind!=='model'||value.source!=='Open-Meteo'||value.height_m!==10||value.coverage_km!==footprint.radius||!Array.isArray(value.points)||value.points.length>81)return null;
   const points:WindPoint[]=[],ids=new Set<string>();
   for(const raw of value.points){
    const point=parsePoint(raw);
-   if(!point||!inRegionalCoverage(point,center)||ids.has(point.id))return null;
+   if(!point||!inRegionalCoverage(point,footprint)||ids.has(point.id))return null;
    ids.add(point.id);points.push(point);
   }
-  return {layer,...envelope,kind:'model',source:'Open-Meteo',height_m:10,coverage_km:center.radius,points};
+  return {layer,...envelope,kind:'model',source:'Open-Meteo',height_m:10,coverage_km:footprint.radius,points};
  }
  if(layer==='radar_history'){
   const {window_start,window_end,expected_frames}=value;

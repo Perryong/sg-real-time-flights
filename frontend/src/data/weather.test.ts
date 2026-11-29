@@ -25,6 +25,15 @@ it('accepts explicitly modelled regional wind and keeps stations distinct',()=>{
  for(const bad of [{...regional,kind:'observed'},{...regional,height_m:1000},{...regional,coverage_km:700},{...regional,points:undefined,stations:wind.stations},{...regional,points:[{...regional.points[0],speed_mps:null}]},{...regional,points:[{...regional.points[0],lat:20}]},{...regional,points:[regional.points[0],regional.points[0]]}])expect(parseWeather(bad,'wind_regional')).toBeNull();
  expect(parseWeather(regional,'wind')).toBeNull();
 });
+it('accepts only wind for the nationwide scopes and validates each geographic circle',()=>{
+ const peninsular={...regional,region:'my-peninsular',coverage_km:620,points:[{...regional.points[0],lat:4,lon:101.75}]};
+ const east={...regional,region:'my-east',coverage_km:780,points:[{...regional.points[0],lat:4.15,lon:114.5}]};
+ expect(parseWeather(peninsular,'wind_regional','my-peninsular')).toEqual(peninsular);
+ expect(parseWeather(east,'wind_regional','my-east')).toEqual(east);
+ expect(parseWeather(east,'wind_regional','my-peninsular')).toBeNull();
+ expect(parseWeather({...east,points:peninsular.points},'wind_regional','my-east')).toBeNull();
+ expect(parseWeather({...wind,region:'my-east'},'wind','my-east')).toBeNull();
+});
 it('accepts 480 km bounds but rejects a relabelled 70 km image',()=>{
  expect(parseWeather(wide,'radar_wide')).toEqual(wide);
  expect(parseWeather({...wide,range_km:70},'radar_wide')).toBeNull();

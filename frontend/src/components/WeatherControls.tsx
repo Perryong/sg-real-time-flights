@@ -1,17 +1,17 @@
 import type {RadarPlayback} from '../hooks/useRadarPlayback';
 import {useEffect,useRef,useState} from 'react';
 import type {ReactNode} from 'react';
-import {Wind,CloudRain,CloudSun} from 'lucide-react';
+import {Wind,CloudRain,CloudSun,Globe2,MapPin} from 'lucide-react';
 import {weatherCurrent} from '../data/weather';
 import {rainViewerCadence,rainViewerRadiusKm,rainViewerUnavailable} from '../data/rainviewer';
 import {WIND_SPEED_STOPS} from '../data/windScale';
 import type {WeatherLoad} from '../data/weatherPolling';
-import {getRegion,type WeatherRegionId} from '../data/regions';
+import {getRegion,malaysiaWindAreas,type MalaysiaWindAreaId,type WeatherRegionId} from '../data/regions';
 import {useWeatherLayer} from '../hooks/useWeather';
 import type {RainViewerCoverage} from '../hooks/useRainViewer';
 import AirportOutlook,{airportOutlookId} from './AirportOutlook';
 interface Preferences {wind:boolean;radar:boolean;opacity:number}
-interface Props {id?:string;hidden?:boolean;compact?:boolean;replayControls?:ReactNode;playback?:RadarPlayback;preferences:Preferences;onChange:(p:Preferences)=>void;wind:WeatherLoad;radar:WeatherLoad;unavailable:string|null;now:number;radarError:boolean;region?:WeatherRegionId;rainViewerCoverage?:RainViewerCoverage}
+interface Props {id?:string;hidden?:boolean;compact?:boolean;replayControls?:ReactNode;playback?:RadarPlayback;preferences:Preferences;onChange:(p:Preferences)=>void;wind:WeatherLoad;nationwideWind?:Record<MalaysiaWindAreaId,WeatherLoad>;onToggleNationwideWind?:()=>void;radar:WeatherLoad;unavailable:string|null;now:number;radarError:boolean;region?:WeatherRegionId;rainViewerCoverage?:RainViewerCoverage}
 const timeFormat=(timeZone:string)=>new Intl.DateTimeFormat('en-SG',{timeZone,hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const localTime={SGT:timeFormat('Asia/Singapore'),MYT:timeFormat('Asia/Kuala_Lumpur')};
 type Zone=keyof typeof localTime;
@@ -24,12 +24,13 @@ function status(load:WeatherLoad,now:number,zone:Zone,imageError=false){
  if(data.layer==='wind_regional')return `Model valid ${time(data.observed_at!,zone)} ${zone} · ${data.points.length} model ${data.points.length===1?'point':'points'}`;
  return `${data.layer==='wind'?`${data.stations.length} stations · `:''}${time(data.observed_at!,zone)} ${zone}`;
 }
-export default function WeatherControls({id,hidden,compact=false,replayControls,preferences,onChange,wind,radar,unavailable,now,radarError,playback,region='singapore',rainViewerCoverage='checking'}:Props){
+export default function WeatherControls({id,hidden,compact=false,replayControls,preferences,onChange,wind,nationwideWind,onToggleNationwideWind,radar,unavailable,now,radarError,playback,region='singapore',rainViewerCoverage='checking'}:Props){
  const [opacity,setOpacity]=useState(preferences.opacity);
  const [outlookOpen,setOutlookOpen]=useState(false);
  const outlookButton=useRef<HTMLButtonElement>(null);
  const center=getRegion(region);
  const malaysia=region!=='singapore';
+ const showScopeButton=malaysia&&onToggleNationwideWind;
  const outlookLabel=malaysia?'Airport outlook':'Changi outlook';
  const zone=malaysia?'MYT':'SGT';
  const showOutlook=outlookOpen&&!unavailable&&!hidden;
@@ -51,8 +52,12 @@ export default function WeatherControls({id,hidden,compact=false,replayControls,
  const toggle=(layer:'wind'|'radar')=>onChange({...preferences,[layer]:!preferences[layer]});
  const commit=()=>onChange({...preferences,opacity});
  return <section id={id} className="weather-controls panel" aria-label="Weather layers" hidden={hidden}>
-  <div className="weather-buttons">
+  <div className={showScopeButton?"weather-buttons weather-buttons-malaysia":"weather-buttons"}>
    <button aria-pressed={preferences.wind} disabled={!!unavailable} onClick={()=>toggle('wind')}><Wind size={15}/><span>Wind</span></button>
+   {showScopeButton&&<button type="button" disabled={!!unavailable} onClick={onToggleNationwideWind}>
+    {nationwideWind?<MapPin size={15}/>:<Globe2 size={15}/>}
+    <span>{nationwideWind?'Airport wind':'Nationwide wind'}</span>
+   </button>}
    <button aria-pressed={showRadar} disabled={!!unavailable||radarBlocked} onClick={()=>toggle('radar')}><CloudRain size={15}/><span>Rain radar</span></button>
    <button ref={outlookButton} aria-haspopup="dialog" aria-expanded={showOutlook} aria-controls={showOutlook?airportOutlookId:undefined} disabled={!!unavailable} onClick={()=>showOutlook?dismissOutlook():setOutlookOpen(true)}><CloudSun size={15}/><span>{outlookLabel}</span></button>
   </div>
@@ -63,7 +68,10 @@ export default function WeatherControls({id,hidden,compact=false,replayControls,
     <summary>Weather details</summary>
     {preferences.wind&&<div className="weather-legend">
      <strong>Regional surface wind · 10 m</strong>
-     <p role="status">{status(wind,now,zone)}</p>
+     {nationwideWind?malaysiaWindAreas.map(area=><div key={area.id} className="weather-field-status">
+      <b>{area.name}</b>
+      <p role="status">{status(nationwideWind[area.id],now,zone)}</p>
+     </div>):<p role="status">{status(wind,now,zone)}</p>}
      <div className="wind-scale" style={{background:`linear-gradient(90deg, ${WIND_SPEED_STOPS.map(({speed,color})=>`${color} ${speed*10}%`).join(', ')})`}}/>
      <div className="wind-scale-key">
       <ol className="wind-scale-labels" role="list" aria-label="Wind speed in metres per second">
@@ -71,7 +79,7 @@ export default function WeatherControls({id,hidden,compact=false,replayControls,
       </ol>
       <span aria-hidden="true">m/s</span>
      </div>
-     <small>Model grid · {center.radius} km region. Trails and arrowheads point downwind.</small>
+     <small>{nationwideWind?'Model grid.':`Model grid · ${center.radius} km region.`} Trails and arrowheads point downwind.</small>
      {playback?.showHistoryBanner&&<p>Wind uses the latest model time during radar playback.</p>}
      <a className="weather-credit" href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo · CC BY 4.0</a>
     </div>}
