@@ -240,6 +240,7 @@ for (const initialScope of ["nationwide", "airport"] as const) {
     const requestCount = (region: string) => requests.filter(request => request === `${region}/wind_regional`).length;
     await serveRainViewer(page);
     await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.clock.install();
     await page.goto("./");
     await page.getByLabel(hasTouch ? "Map region" : "Airspace region", { exact: true }).selectOption("malaysia");
     await chooseAirport(page, "WBGZ");
@@ -253,6 +254,8 @@ for (const initialScope of ["nationwide", "airport"] as const) {
     const eastStatus = weather.getByText("East Malaysia", { exact: true }).locator("..").getByRole("status");
     const airportStatus = weather.getByRole("status").filter({ hasText: /\b1 model point\b/ });
 
+    // Keep the browser's request deadline paused while the fixture holds the response.
+    await page.clock.pauseAt(Date.now() + 5 * 60_000);
     try {
       await activate(startsNationwide ? nationwide : weather.getByRole("button", { name: "Wind", exact: true }));
       await expect.poll(() => requestCount(delayedRegion)).toBe(1);
