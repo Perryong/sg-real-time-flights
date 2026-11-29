@@ -7,12 +7,13 @@ import {
   ArrowDownRight,
   Search,
 } from "lucide-react";
-import type { Track, Mode, FeedStatus } from "../data/types";
+import type { Track, Mode, FeedStatus, Observation } from "../data/types";
 import ProviderCredits from "./ProviderCredits";
 import {useState} from "react";
 import {changiIntent,intentLabel,routeFor} from "../data/routes";
 import {OfficialBoards} from "./RouteDetails";
 import { freshness } from "../data/freshness";
+import { compactFlightIdentifier, flightIdentity } from "../data/flightIdentity";
 interface Props {
   compact?: boolean;
   hidden?: boolean;
@@ -33,17 +34,28 @@ interface Props {
   onDemo: () => void;
   unavailable: boolean;
 }
+
+function matchesAircraft(o: Observation, query: string) {
+  if (`${o.callsign ?? ""} ${o.provider_id} ${o.registration ?? ""}`.toLowerCase().includes(query.toLowerCase())) {
+    return true;
+  }
+  const flightNumber = compactFlightIdentifier(query);
+  return flightNumber !== "" && (
+    compactFlightIdentifier(o.callsign ?? "") === flightNumber ||
+    (o.mode === "live" && flightIdentity(o)?.passengerNumber === flightNumber)
+  );
+}
+
 export default function TrafficList(p: Props) {
   const [direction,setDirection]=useState("all");
   if (p.hidden) return null;
+  const live = p.mode === "live";
   const regionalAirport=p.airportCodes!==undefined;
   const filtered = p.tracks.filter(
     (t) =>
       (p.isChangi===false || p.mode !== "live" || direction === "all" || changiIntent(t.latest,p.now) === direction) &&
       (p.filter === "all" || (p.filter === "airborne" && t.latest.ground === false)) &&
-      `${t.latest.callsign ?? ""} ${t.latest.provider_id} ${t.latest.registration ?? ""}`
-        .toLowerCase()
-        .includes(p.query.toLowerCase()),
+      matchesAircraft(t.latest, p.query),
   );
   const summary = (
       <div className="summary-grid">
@@ -83,7 +95,7 @@ export default function TrafficList(p: Props) {
           <input
             value={p.query}
             onChange={(e) => p.setQuery(e.target.value)}
-            placeholder={p.compact ? "Find aircraft" : "Find callsign or aircraft…"}
+            placeholder={live ? "Flight number or callsign" : p.compact ? "Find aircraft" : "Find callsign or aircraft…"}
             aria-label="Search aircraft"
           />
           <kbd>/</kbd>
@@ -189,7 +201,7 @@ export default function TrafficList(p: Props) {
             </h3>
             <p>
               {p.query
-                ? "Try another callsign or identifier."
+                ? live ? "Try a flight number, callsign, or registration." : "Try another callsign or identifier."
                 : p.unavailable
                   ? "The live feed is unavailable. Check Sources & accuracy for its status, or explore the separate demo."
                   : "No aircraft match this filter in the current snapshot."}

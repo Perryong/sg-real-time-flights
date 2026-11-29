@@ -16,11 +16,13 @@ const timeFormat=(timeZone:string)=>new Intl.DateTimeFormat('en-SG',{timeZone,ho
 const localTime={SGT:timeFormat('Asia/Singapore'),MYT:timeFormat('Asia/Kuala_Lumpur')};
 type Zone=keyof typeof localTime;
 const time=(at:number,zone:Zone)=>localTime[zone].format(new Date(at*1000));
-function status(load:WeatherLoad,now:number,zone:Zone,imageError=false){
+function status(load:WeatherLoad,now:number,zone:Zone,imageError=false,displayedAt:number|null=null){
  if(imageError)return 'Radar image unavailable. Waiting for the next frame.';
  if(load.phase!=='ready')return load.message;
  const data=load.data;
  if(!weatherCurrent(data,now))return data.message??(data.state==='unavailable'?'Weather unavailable.':data.layer==='wind_regional'&&!data.points.length?'No regional wind estimates.':data.layer==='wind'&&!data.stations.length?'No reporting stations.':'Out of date. Overlay hidden.');
+ if(data.layer==='radar_wide')return displayedAt===null?'Loading radar image…':
+  <time dateTime={new Date(displayedAt*1000).toISOString()}>{time(displayedAt,zone)} {zone}</time>;
  if(data.layer==='wind_regional')return `Model valid ${time(data.observed_at!,zone)} ${zone} · ${data.points.length} model ${data.points.length===1?'point':'points'}`;
  return `${data.layer==='wind'?`${data.stations.length} stations · `:''}${time(data.observed_at!,zone)} ${zone}`;
 }
@@ -47,7 +49,7 @@ export default function WeatherControls({id,hidden,compact=false,replayControls,
  const liveStatus=malaysia?(at!=null?<>
   <time dateTime={new Date(at*1000).toISOString()}>{time(at,zone)} {zone}</time>
   {now-at>rainViewerCadence*2&&' · Updates delayed'}
- </>:playback?.liveStatus):status(radar,now,zone,radarError);
+ </>:playback?.liveStatus):status(radar,now,zone,radarError,at);
  const enabled=preferences.wind||showRadar;
  const toggle=(layer:'wind'|'radar')=>onChange({...preferences,[layer]:!preferences[layer]});
  const commit=()=>onChange({...preferences,opacity});
