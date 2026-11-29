@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import {afterEach,expect,it,vi} from 'vitest';
-import {cleanup,render,screen} from '@testing-library/react';
+import {cleanup,fireEvent,render,screen} from '@testing-library/react';
 import WeatherControls from './WeatherControls';
 import type {RegionalWindWeather} from '../data/weather';
+import {useRadarPlayback} from '../hooks/useRadarPlayback';
 afterEach(cleanup);
 const now=1800000000;
 const data:RegionalWindWeather={layer:'wind_regional',state:'fresh',observed_at:now-900,fetched_at:now,retry_after:900,message:null,kind:'model',source:'Open-Meteo',height_m:10,coverage_km:500,points:[{id:'grid-1',lat:3,lon:103,speed_mps:4,from_deg:30}]};
@@ -30,4 +31,28 @@ it('does not present expired or missing model points as current wind',()=>{
  expect(screen.getByText('Out of date. Overlay hidden.')).toBeTruthy();
  view.rerender(<WeatherControls {...props} wind={{phase:'ready',data:{...data,points:[]}}}/>);
  expect(screen.getByText('No regional wind estimates.')).toBeTruthy();
+});
+
+it('disables the radar at a Malaysian airport outside the coverage mask',()=>{
+ render(<WeatherControls {...props} region="my-wbga" rainViewerCoverage="outside"/>);
+ expect(screen.getByRole('button',{name:'Rain radar'})).toHaveProperty('disabled',true);
+ expect(screen.getByRole('button',{name:'Rain radar'}).getAttribute('aria-pressed')).toBe('false');
+ expect(screen.getByText('Outside radar coverage',{exact:true})).toBeTruthy();
+ expect(screen.queryByRole('button',{name:'Past hour'})).toBeNull();
+});
+
+it('adds a delay notice beside the displayed Malaysia composite time when updates are old',()=>{
+ const observedAt=now-1800;
+ function LiveRadar(){
+  const playback=useRadarPlayback(true,null,now,'my-wmkj',{phase:'ready',frames:[{
+   source:'rainviewer',region:'my-wmkj',centerLat:1.64,west:101,south:0,east:106,north:4,
+   url:'https://tilecache.rainviewer.com/sample.png',observed_at:observedAt,expires_at:now+1800,
+  }]});
+  return <><WeatherControls {...props} playback={playback} region="my-wmkj" rainViewerCoverage="covered"/>
+   <button onClick={()=>playback.onReady(observedAt)}>Install image</button></>;
+ }
+ render(<LiveRadar/>);
+ expect(screen.queryByText(/Updates delayed/)).toBeNull();
+ fireEvent.click(screen.getByRole('button',{name:'Install image'}));
+ expect(screen.getByText('15:30 MYT').closest('p')?.textContent).toBe('15:30 MYT · Updates delayed');
 });

@@ -38,7 +38,8 @@ import {modelFiles} from "../data/aircraftModels";
 import {addFollowEnvironment,satelliteBackdrop} from "./environment";
 import { DarkMapProvider } from "./imagery";
 import {addRegionalWindLayer,createRadarLayerController} from "./weather";
-import type {RegionalWindWeather,RadarFrame} from "../data/weather";
+import type {RadarMapFrame} from "../data/rainviewer";
+import type {RegionalWindWeather} from "../data/weather";
 import {airportCodes,type Region} from "../data/regions";
 import type { Journey } from "../journey/types";
 import { drawJourney, fitJourneyCamera, journeyPosition, markJourneyPoint } from "./journey";
@@ -133,9 +134,9 @@ function usableMapViewport(canvas: HTMLCanvasElement) {
 
 interface Props {
   wind:RegionalWindWeather|null;
-  radarFrame:RadarFrame|null;
+  radarFrame:RadarMapFrame|null;
   radarOpacity:number;
-  onRadarError:()=>void;
+  onRadarError:(reason?:'missing')=>void;
   onRadarReady:(at:number|null)=>void;
   region:Region;
   followCamera:FollowCamera;

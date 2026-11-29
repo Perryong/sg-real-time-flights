@@ -47,7 +47,9 @@ import type { Airport, Mode, Track } from "./data/types";
 import WeatherControls from './components/WeatherControls';
 import {useWeatherLayer,useWeatherPreferences} from './hooks/useWeather';
 import {weatherCurrent} from './data/weather';
+import {rainViewerCreditUrl} from './data/rainviewer';
 import {useRadarPlayback} from './hooks/useRadarPlayback';
+import {useRainViewer} from './hooks/useRainViewer';
 import RadarReplayControls from './components/RadarReplayControls';
 
 type MapPanel = "traffic" | "weather" | "collapsed";
@@ -68,13 +70,14 @@ export default function App() {
   const weatherRegion=region==='tokyo'?'singapore':region;
   const [weather,setWeather]=useWeatherPreferences();
   const weatherUnavailable=feed.mode!=='live'?'Weather is available in Live mode.':region==='tokyo'?'Weather is unavailable in Tokyo.':!liveAvailable?'Connect a live backend for weather.':null;
-  const radarEnabled=weather.radar&&!weatherUnavailable&&region==='singapore';
-  const wind=useWeatherLayer('wind_regional',weather.wind&&!weatherUnavailable,weatherRegion);
-  const radar=useWeatherLayer('radar_wide',radarEnabled);
   const weatherNow=Date.now()/1000;
+  const rainViewer=useRainViewer(weatherUnavailable?undefined:malaysiaAirport,weather.radar,weatherNow);
+  const radarEnabled=weather.radar&&!weatherUnavailable&&(!malaysiaAirport||rainViewer.coverage==='covered');
+  const wind=useWeatherLayer('wind_regional',weather.wind&&!weatherUnavailable,weatherRegion);
+  const radar=useWeatherLayer('radar_wide',radarEnabled&&region==='singapore');
   const regionalWind=wind.phase==='ready'&&wind.data.layer==='wind_regional'&&weatherCurrent(wind.data,weatherNow)?wind.data:null;
   const liveRadarFrame=radar.phase==='ready'&&radar.data.layer==='radar_wide'&&weatherCurrent(radar.data,weatherNow)?radar.data.radar:null;
-  const playback=useRadarPlayback(radarEnabled,liveRadarFrame,weatherNow);
+  const playback=useRadarPlayback(radarEnabled,liveRadarFrame,weatherNow,weatherRegion,rainViewer.timeline);
   const compact = useSyncExternalStore(subscribeToCompactPanels, getCompactPanels);
   const [activePanel, setActivePanel] = useState<MapPanel>(() => compact ? (liveAvailable ? "weather" : "collapsed") : "traffic");
   const trafficOpen = activePanel === "traffic";
@@ -369,6 +372,8 @@ export default function App() {
           />
         </Suspense>
         <div className="map-shade" />
+        {playback.source==='rainviewer'&&playback.displayedAt!==null&&
+          <a className="rainviewer-credit" href={rainViewerCreditUrl} target="_blank" rel="noreferrer">Weather data by RainViewer</a>}
         {follow && replay}
         {!follow&&regionPicker(true)}
         {airportPickerOpen&&region!=='singapore'&&region!=='tokyo'&&<MalaysiaAirportPicker active={region} onSelect={selectRegion} onDismiss={()=>setAirportPickerOpen(false)}/>}
@@ -511,6 +516,7 @@ export default function App() {
             wind={wind}
             radar={radar}
             region={weatherRegion}
+            rainViewerCoverage={rainViewer.coverage}
             unavailable={weatherUnavailable}
             now={weatherNow}
             radarError={playback.imageError}
