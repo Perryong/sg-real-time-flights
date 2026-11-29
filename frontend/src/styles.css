@@ -1969,12 +1969,12 @@ input {
 .weather-buttons {
   flex: none;
 }
-.app:not(.map-compact,.following) .weather-controls {
+.app:not(.following) .weather-panel-content {
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
 }
-.app:not(.map-compact,.following) .weather-details {
+.app:not(.following) .weather-details {
   max-height: none;
   overflow: visible;
 }
@@ -1988,17 +1988,10 @@ input {
   box-shadow: none;
   backdrop-filter: none;
 }
-.changi-outlook, .weather-details, .weather-note { flex: none; }
 .map-compact .weather-buttons button {
   min-height: 44px;
   font-size: 12px;
   padding: 2px 4px;
-}
-.map-compact:not(.following) .weather-details {
-  flex: 0 1 auto;
-  max-height: none;
-  min-height: 0;
-  scrollbar-width: thin;
 }
 .map-compact .weather-details summary {
   color: #aebfc9;
@@ -2014,11 +2007,11 @@ input {
 .map-compact :is(.radar-history-open, .radar-replay-actions button) {
   min-height: 44px;
 }
-.weather-details .radar-history-banner {
+.weather-panel-content > .radar-history-banner {
   position: static;
   transform: none;
   width: auto;
-  margin: 9px 0;
+  margin: 4px 10px 10px;
 }
 .map-compact .changi-outlook {
   position: fixed;

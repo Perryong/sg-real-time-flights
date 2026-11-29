@@ -108,6 +108,27 @@ test('desktop shares one collapsible sidebar between traffic and weather', async
  await expect(weather).toBeHidden();
 });
 
+for (const [width, height] of [[1440,900], [320,568]]) {
+ test(`keeps radar playback available with weather details closed at ${width}px`, async ({page}) => {
+  await page.setViewportSize({width,height});
+  await useLiveWeather(page);
+  await page.goto('./');
+  await page.getByRole('group', {name:'Map panels'}).getByRole('button', {name:'Weather',exact:true}).click();
+  const weather = page.getByRole('region', {name:'Weather layers'});
+  await weather.getByRole('button', {name:'Rain radar',exact:true}).click();
+  await weather.getByRole('button', {name:'Past hour',exact:true}).click();
+  const replay = weather.getByRole('region', {name:'Rain radar playback'});
+  await expect(replay.getByText('Aircraft remain live')).toBeVisible();
+
+  await weather.getByText('Weather details', {exact:true}).click();
+  await expect(weather.getByLabel('Radar opacity')).toBeHidden();
+  await expect(replay.getByText('Aircraft remain live')).toBeVisible();
+  await replay.getByRole('button', {name:'Return to Live',exact:true}).click();
+  await expect(replay).toHaveCount(0);
+  await expect(weather.getByRole('button', {name:'Rain radar',exact:true})).toHaveAttribute('aria-pressed','true');
+ });
+}
+
 test.describe('responsive map panels', () => {
  test.use({viewport:{width:320,height:568}, hasTouch:true, reducedMotion:'reduce'});
 

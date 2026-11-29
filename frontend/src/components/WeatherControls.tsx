@@ -40,26 +40,28 @@ export default function WeatherControls({id,hidden,compact=false,replayControls,
    <button aria-pressed={preferences.radar} disabled={!!unavailable} onClick={()=>toggle('radar')}><CloudRain size={15}/><span>Rain radar</span></button>
    <button ref={outlookButton} aria-haspopup="dialog" aria-expanded={showOutlook} aria-controls={showOutlook?changiOutlookId:undefined} disabled={!!unavailable} onClick={()=>showOutlook?dismissOutlook():setOutlookOpen(true)}><CloudSun size={15}/><span>Changi outlook</span></button>
   </div>
-  {showOutlook&&<ChangiOutlook load={outlook} now={now} modal={compact} onDismiss={dismissOutlook}/>}
-  {unavailable?<p className="weather-note">{unavailable}</p>:enabled&&<details className="weather-details" open>
-   <summary>Weather details</summary>
-   {preferences.wind&&<div className="weather-legend">
-    <strong>Regional surface wind · 10 m</strong>
-    <p role="status">{status(wind,now)}</p>
-    <div className="wind-scale" style={{background:`linear-gradient(90deg, ${WIND_SPEED_STOPS.map(({speed,color})=>`${color} ${speed*10}%`).join(', ')})`}}/>
-    <div className="wind-scale-key">
-     <ol className="wind-scale-labels" role="list" aria-label="Wind speed in metres per second">
-      {WIND_SPEED_STOPS.map(({speed},index)=><li key={speed} style={{left:`${speed*10}%`}}>{speed}{index===WIND_SPEED_STOPS.length-1?'+':''}</li>)}
-     </ol>
-     <span aria-hidden="true">m/s</span>
-    </div>
-    <small>Model grid · 500 km region. Trails and arrowheads point downwind.</small>
-    {playback?.showHistoryBanner&&<p>Wind uses the latest model time during radar playback.</p>}
-    <a className="weather-credit" href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo · CC BY 4.0</a>
-   </div>}
-   {preferences.radar&&<div className="weather-legend"><strong>Rain radar · 480 km</strong><p role="status">{playback?.showHistoryBanner?replayStatus(playback):status(radar,now,radarError)}</p>{playback&&!playback.showHistoryBanner&&<button className="radar-history-open" onClick={playback.enter}>Past hour</button>}<div className="rain-scale"/><div className="rain-labels"><span>Light</span><span>Heavy</span></div><label className="weather-opacity">Opacity <output>{Math.round(opacity*100)}%</output><input aria-label="Radar opacity" type="range" min="10" max="85" step="5" value={opacity*100} onChange={e=>setOpacity(Number(e.target.value)/100)} onPointerUp={commit} onKeyUp={commit} onBlur={commit}/></label></div>}
+  <div className="weather-panel-content">
+   {showOutlook&&<ChangiOutlook load={outlook} now={now} modal={compact} onDismiss={dismissOutlook}/>}
+   {unavailable?<p className="weather-note">{unavailable}</p>:enabled&&<details className="weather-details" open>
+    <summary>Weather details</summary>
+    {preferences.wind&&<div className="weather-legend">
+     <strong>Regional surface wind · 10 m</strong>
+     <p role="status">{status(wind,now)}</p>
+     <div className="wind-scale" style={{background:`linear-gradient(90deg, ${WIND_SPEED_STOPS.map(({speed,color})=>`${color} ${speed*10}%`).join(', ')})`}}/>
+     <div className="wind-scale-key">
+      <ol className="wind-scale-labels" role="list" aria-label="Wind speed in metres per second">
+       {WIND_SPEED_STOPS.map(({speed},index)=><li key={speed} style={{left:`${speed*10}%`}}>{speed}{index===WIND_SPEED_STOPS.length-1?'+':''}</li>)}
+      </ol>
+      <span aria-hidden="true">m/s</span>
+     </div>
+     <small>Model grid · 500 km region. Trails and arrowheads point downwind.</small>
+     {playback?.showHistoryBanner&&<p>Wind uses the latest model time during radar playback.</p>}
+     <a className="weather-credit" href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo · CC BY 4.0</a>
+    </div>}
+    {preferences.radar&&<div className="weather-legend"><strong>Rain radar · 480 km</strong><p role="status">{playback?.showHistoryBanner?replayStatus(playback):status(radar,now,radarError)}</p>{playback&&!playback.showHistoryBanner&&<button className="radar-history-open" onClick={playback.enter}>Past hour</button>}<div className="rain-scale"/><div className="rain-labels"><span>Light</span><span>Heavy</span></div><label className="weather-opacity">Opacity <output>{Math.round(opacity*100)}%</output><input aria-label="Radar opacity" type="range" min="10" max="85" step="5" value={opacity*100} onChange={e=>setOpacity(Number(e.target.value)/100)} onPointerUp={commit} onKeyUp={commit} onBlur={commit}/></label></div>}
+    {preferences.radar&&<a className="weather-credit" href="https://data.gov.sg/datasets/d_418e9ac3414fd927b7405631e0a7bc82/view" target="_blank" rel="noreferrer">MSS / NEA via data.gov.sg</a>}
+   </details>}
    {replayControls}
-   {preferences.radar&&<a className="weather-credit" href="https://data.gov.sg/datasets/d_418e9ac3414fd927b7405631e0a7bc82/view" target="_blank" rel="noreferrer">MSS / NEA via data.gov.sg</a>}
-  </details>}
+  </div>
  </section>;
 }
