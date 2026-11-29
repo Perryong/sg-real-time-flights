@@ -151,10 +151,10 @@ export default function App() {
   const completed = useCompletedJourney();
   const completedOpen = completed.state !== null;
   const completedVisible = completedOpen && (!compact || activePanel === "collapsed");
-  const completedSelection = completed.state?.phase === "ready" ? completed.state : null;
+  const completedReplay = completed.state?.phase === "results" ? completed.state.replay : null;
+  const completedSelection = completedReplay?.phase === "ready" ? completedReplay : null;
   const archivedJourney = completedSelection?.journey;
   const completedTrigger = useRef<HTMLButtonElement>(null);
-  const completedCallsign = useRef("");
   const [fitRequest, setFitRequest] = useState({ id: "", nonce: 0 });
   const journey = completedOpen ? archivedJourney : history.journey;
   const journeyTime = completedOpen ? completedSelection?.point?.time ?? null : history.selectedTime;
@@ -173,7 +173,6 @@ export default function App() {
     completedTrigger.current?.focus();
   };
   const openCompleted = () => {
-    completedCallsign.current = journeyTrack?.latest.callsign ?? "";
     setSelected(null);
     setFollow(false);
     setPlacing(false);
@@ -649,11 +648,8 @@ export default function App() {
           </section>
         )}
         {completed.state && <CompletedFlightsPanel
-          defaultCallsign={completedCallsign.current}
-          loading={completed.state.phase === "loading"}
-          message={completed.state.phase === "unavailable" ? completed.state.message : undefined}
-          result={completedSelection ? { callsign: completedSelection.journey.callsign, date: completedSelection.date } : undefined}
-          onSearch={(callsign, date) => { void completed.search(callsign, date); }} onEdit={completed.open} onClose={closeCompleted}
+          state={completed.state}
+          onSearch={completed.search} onOpenLeg={completed.openLeg} onBack={completed.back} onClose={closeCompleted}
         >{journeyPanel}</CompletedFlightsPanel>}
         {chosen && !follow && view!=='sky' && (
           <AircraftDetails

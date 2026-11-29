@@ -1,18 +1,13 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import {stubMapTiles} from "./mapTile";
 import {visibleMarkers} from "./visibleMarkers";
 import type { Snapshot } from "../src/data/types";
 
 const canvasSelector = ".cesium-widget canvas";
-const mapTile = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAA8klEQVR42u3SMQ0AAAjAMPxL5CEoARsk9JiBpdGVo7+FCQAYAYAAEAACQAAIAAEgAASAABAAAkAACAABIAAEgAAQAAJAAAgAASAABIAAEAACQAAIAAEgAASAABAAAkAACAABIAAEgAAQAAJAAAgAASAABIAAEAACQAAIAAEgAASAABAAAkAACAABIAAEgAAQAAJAAAgAASAABIAAEAACQAAIAAEgAASAABAAAgAAEwAwAgABIAAEgAAQAAJAAAgAASAABIAAEAACQAAIAAEgAASAABAAAkAACAABIAAEgAAQAAJAAAgAASAABIAAEAACQDdaBMdNe3wDX8QAAAAASUVORK5CYII=",
-  "base64",
-);
 const callsigns = ["SYN 103", "SYN 104"];
 
 async function useDemo(page: Page, prepareFrame?: (frame: Snapshot) => void) {
-  await page.route("https://tile.openstreetmap.org/**", (route) =>
-    route.fulfill({ contentType: "image/png", body: mapTile }),
-  );
+  await stubMapTiles(page);
   await page.route("**/changi-demo*", async (route) => {
     const response = await route.fetch();
     const scenario: { frames: Snapshot[] } = await response.json();

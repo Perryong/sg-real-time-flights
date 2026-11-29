@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { completedJourneyUrl, journeyUrl } from "../data/hosting";
 import type { Track } from "../data/types";
-import type { Airport, Journey, JourneyPoint } from "../journey/types";
+import type { Airport, CompletedLeg, Journey, JourneyPoint } from "../journey/types";
 
 export function regionalJourney(track: Track): Journey {
   const latest = track.latest;
@@ -132,10 +132,31 @@ export function useJourney(track: Track | null, singapore: boolean, now = wallCl
   };
 }
 
-type CompletedLookup =
+type CompletedReplay =
+  | { phase: "loading"; leg: CompletedLeg }
+  | { phase: "unavailable"; leg: CompletedLeg; message: string }
+  | { phase: "ready"; journey: Journey; message?: string; point?: { time: number; request: number } };
+
+export type CompletedLookup =
   | { phase: "idle" | "loading" }
   | { phase: "unavailable"; message: string }
-  | { phase: "ready"; date: string; journey: Journey; message?: string; point?: { time: number; request: number } };
+  | { phase: "results"; date: string; legs: CompletedLeg[]; message?: string; replay?: CompletedReplay };
+
+function completedLeg(value: unknown): value is CompletedLeg {
+  return record(value) && typeof value.icao === "string" && /^[a-f0-9]{6}$/i.test(value.icao) &&
+    epoch(value.start) && (value.callsign === null || typeof value.callsign === "string") &&
+    airport(value.origin) && airport(value.destination) &&
+    (value.direction === "arrival" || value.direction === "departure") &&
+    (value.eventTime === null || epoch(value.eventTime));
+}
+
+async function fetchArchive(params: URLSearchParams, signal: AbortSignal) {
+  const response = await fetch(`${completedJourneyUrl}?${params}`, { signal, credentials: "omit", cache: "no-store" });
+  if (!response.ok) throw Error();
+  const body: unknown = await response.json();
+  if (!record(body)) throw Error();
+  return { legs: body.legs, journey: body.journey, message: typeof body.reason === "string" ? body.reason : undefined };
+}
 
 export function useCompletedJourney() {
   const [state, setState] = useState<CompletedLookup | null>(null);
@@ -143,36 +164,61 @@ export function useCompletedJourney() {
   useEffect(() => () => active.current?.abort(), []);
 
   const unavailable = "The completed-flight archive is temporarily unavailable. Try again shortly.";
-  async function search(callsign: string, date: string) {
+  function startRequest() {
     active.current?.abort();
     const controller = new AbortController();
     active.current = controller;
+    return controller.signal;
+  }
+
+  async function search(date: string) {
+    const signal = startRequest();
     setState({ phase: "loading" });
-    const normalized = callsign.replace(/\s/g, "").toUpperCase();
-    const params = new URLSearchParams({ callsign: normalized, date });
     try {
-      const response = await fetch(`${completedJourneyUrl}?${params}`, { signal: controller.signal, credentials: "omit", cache: "no-store" });
-      if (!response.ok) throw Error();
-      const { journey, reason, retryable } = await response.json();
-      if (controller.signal.aborted) return;
-      const message = typeof reason === "string" ? reason : undefined;
-      if (journey === null) {
-        setState({ phase: "unavailable", message: message ?? (retryable ? unavailable : "No completed leg found. Check the callsign and UTC date.") });
+      const { legs, message } = await fetchArchive(new URLSearchParams({ date }), signal);
+      if (signal.aborted) return;
+      if (legs === null) {
+        setState({ phase: "unavailable", message: message ?? unavailable });
         return;
       }
-      if (!providerJourney(journey) || journey.status !== "completed" || journey.source !== "FlyItalyADSB" || journey.callsign !== normalized) throw Error();
-      setState({ phase: "ready", journey, date, message });
+      if (!Array.isArray(legs) || !legs.every(completedLeg)) throw Error();
+      setState({ phase: "results", date, legs, message });
     } catch {
-      if (!controller.signal.aborted) setState({ phase: "unavailable", message: unavailable });
+      if (!signal.aborted) setState({ phase: "unavailable", message: unavailable });
+    }
+  }
+
+  async function openLeg(leg: CompletedLeg) {
+    if (state?.phase !== "results") return;
+    const signal = startRequest();
+    setState({ ...state, replay: { phase: "loading", leg } });
+    const params = new URLSearchParams({ date: state.date, icao: leg.icao, start: String(leg.start) });
+    try {
+      const { journey, message } = await fetchArchive(params, signal);
+      if (signal.aborted) return;
+      if (journey === null) {
+        setState({ ...state, replay: { phase: "unavailable", leg, message: message ?? "The track for this flight is unavailable." } });
+        return;
+      }
+      if (!providerJourney(journey) || journey.status !== "completed" || journey.source !== "FlyItalyADSB") throw Error();
+      setState({ ...state, replay: { phase: "ready", journey, message } });
+    } catch {
+      if (!signal.aborted) setState({ ...state, replay: { phase: "unavailable", leg, message: unavailable } });
     }
   }
 
   return {
-    state, search,
-    open: () => setState({ phase: "idle" }),
+    state, search, openLeg,
+    back: () => {
+      active.current?.abort();
+      if (state?.phase === "results") setState({ phase: "results", date: state.date, legs: state.legs, message: state.message });
+    },
+    open: () => { active.current?.abort(); setState({ phase: "idle" }); },
     close: () => { active.current?.abort(); setState(null); },
-    selectTime: (time: number) => setState(current => current?.phase === "ready"
-      ? { ...current, point: { time, request: (current.point?.request ?? 0) + 1 } }
-      : current),
+    selectTime: (time: number) => setState(current => {
+      if (current?.phase !== "results" || current.replay?.phase !== "ready") return current;
+      const point = { time, request: (current.replay.point?.request ?? 0) + 1 };
+      return { ...current, replay: { ...current.replay, point } };
+    }),
   };
 }

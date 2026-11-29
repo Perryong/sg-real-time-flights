@@ -24,23 +24,71 @@ function aircraft(callsign: string | null, time = Math.floor(Date.now() / 1000))
 const leg = (track:Track) => ({ ...regionalJourney(track), status:"airborne", id:"pinned-dated-leg" });
 const response = (journey: unknown) => new Response(JSON.stringify({journey}));
 
-it("uses the callsign and archive date and ignores a superseded completed lookup", async () => {
-  let delayed!: (r: Response) => void;
-  const completed = { ...leg(aircraft("SIA132")), status: "completed", source: "FlyItalyADSB", id: "archive-leg" };
-  const fetch = vi.fn().mockImplementationOnce(() => new Promise(resolve => { delayed = resolve; }))
-    .mockResolvedValueOnce(response(completed));
+const archiveLeg = {
+  icao: "76b4ec", start: 1795478400, callsign: "SIA132",
+  origin: null, destination: null, direction: "arrival" as const, eventTime: 1795482000,
+};
+const archiveResponse = (legs: unknown, reason?: string) => new Response(JSON.stringify({ legs, reason }));
+
+it("browses by date, opens repeated callsigns by address and start, and returns to the same results", async () => {
+  const earlier = { ...archiveLeg, start: archiveLeg.start - 3600, eventTime: archiveLeg.eventTime - 3600 };
+  const legs = [archiveLeg, earlier];
+  const journey = { ...leg(aircraft("SIA132")), status: "completed", source: "FlyItalyADSB", id: "archive-leg" };
+  const fetch = vi.fn().mockResolvedValueOnce(archiveResponse(legs, "Only arrivals are available."))
+    .mockResolvedValueOnce(response(journey)).mockResolvedValueOnce(response({ ...journey, id: "archive-earlier-leg" }));
   vi.stubGlobal("fetch", fetch);
   const { result } = renderHook(() => useCompletedJourney());
   act(() => result.current.open());
-  act(() => { void result.current.search("SIA131", "2026-11-23"); });
-  await act(async () => { await result.current.search(" sia132 ", "2026-11-24"); });
-  expect(result.current.state).toMatchObject({ phase: "ready", date: "2026-11-24", journey: completed });
-  const [url, request] = fetch.mock.lastCall!;
-  expect(url).toBe("/api/journey/completed?callsign=SIA132&date=2026-11-24");
-  expect(request.credentials).toBe("omit");
+
+  await act(() => result.current.search("2026-11-24"));
+  expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/journey/completed?date=2026-11-24",
+    expect.objectContaining({ credentials: "omit" }));
+  expect(result.current.state).toMatchObject({ phase: "results", date: "2026-11-24", legs, message: "Only arrivals are available." });
+
+  await act(() => result.current.openLeg(archiveLeg));
+  expect(fetch.mock.lastCall?.[0]).toBe(`/api/journey/completed?date=2026-11-24&icao=76b4ec&start=${archiveLeg.start}`);
+  expect(result.current.state).toMatchObject({ replay: { phase: "ready", journey } });
+  act(() => result.current.back());
+  expect(result.current.state).toMatchObject({ phase: "results", date: "2026-11-24", legs });
+  expect(result.current.state).not.toHaveProperty("replay");
+  expect(fetch).toHaveBeenCalledTimes(2);
+
+  await act(() => result.current.openLeg(earlier));
+  expect(fetch.mock.lastCall?.[0]).toBe(`/api/journey/completed?date=2026-11-24&icao=76b4ec&start=${earlier.start}`);
+  expect(result.current.state).toMatchObject({ replay: { phase: "ready", journey: { id: "archive-earlier-leg" } } });
+});
+
+it("distinguishes a date with no observations from unavailable coverage and ignores a superseded search", async () => {
+  let delayed!: (r: Response) => void;
+  const fetch = vi.fn().mockImplementationOnce(() => new Promise(resolve => { delayed = resolve; }))
+    .mockResolvedValueOnce(archiveResponse([])).mockResolvedValueOnce(archiveResponse(null, "Archive coverage is unavailable."));
+  vi.stubGlobal("fetch", fetch);
+  const { result } = renderHook(() => useCompletedJourney());
+  act(() => result.current.open());
+  act(() => { void result.current.search("2026-11-23"); });
+  await act(() => result.current.search("2026-11-24"));
   expect(fetch.mock.calls[0][1].signal.aborted).toBe(true);
-  await act(async () => delayed(response({ ...completed, callsign: "SIA131" })));
-  expect(result.current.state).toMatchObject({ phase: "ready", date: "2026-11-24", journey: completed });
+  await act(async () => delayed(archiveResponse([archiveLeg])));
+  expect(result.current.state).toMatchObject({ phase: "results", date: "2026-11-24", legs: [] });
+
+  await act(() => result.current.search("2026-11-25"));
+  expect(result.current.state).toMatchObject({ phase: "unavailable", message: "Archive coverage is unavailable." });
+});
+
+it("aborts an in-flight replay when closing the archive", async () => {
+  const missingCallsign = { ...archiveLeg, callsign: null };
+  let delayed!: (r: Response) => void;
+  const fetch = vi.fn().mockResolvedValueOnce(archiveResponse([missingCallsign]))
+    .mockImplementationOnce(() => new Promise(resolve => { delayed = resolve; }));
+  vi.stubGlobal("fetch", fetch);
+  const { result } = renderHook(() => useCompletedJourney());
+  act(() => result.current.open());
+  await act(() => result.current.search("2026-11-24"));
+  act(() => { void result.current.openLeg(missingCallsign); });
+  act(() => result.current.close());
+  expect(fetch.mock.calls[1][1].signal.aborted).toBe(true);
+  await act(async () => delayed(response({ ...leg(aircraft(null)), status: "completed", source: "FlyItalyADSB" })));
+  expect(result.current.state).toBeNull();
 });
 
 it("keeps the selection pinned across feed updates and drops a late response after switching legs", async () => {
