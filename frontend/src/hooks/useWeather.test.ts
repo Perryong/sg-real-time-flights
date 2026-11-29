@@ -56,13 +56,13 @@ it('checks the selected airport immediately without carrying over Changi outlook
  expect(fetcher.mock.calls[1][0]).toBe('/api/weather?layer=changi_outlook&region=my-wmkk');
  expect(hook.result.current).toEqual({phase:'error',message:'Weather temporarily unavailable.'});
 });
-it('retains a nationwide Retry-After received while closed and stops subsequent checks on exit',async()=>{
+it.each(['my-east','my-wbgz'] as const)('retains Retry-After for %s wind received while closed and stops subsequent checks on exit',async region=>{
  vi.useFakeTimers();vi.spyOn(document,'visibilityState','get').mockReturnValue('visible');
  let resolveFirst!:(response:Response)=>void;
  const first=new Promise<Response>(resolve=>{resolveFirst=resolve});
  const fetcher=vi.fn().mockReturnValueOnce(first).mockResolvedValue(new Response(null,{status:503}));
  vi.stubGlobal('fetch',fetcher);
- const hook=renderHook(({enabled})=>useWeatherLayer('wind_regional',enabled,'my-east'),{initialProps:{enabled:true}});
+ const hook=renderHook(({enabled})=>useWeatherLayer('wind_regional',enabled,region),{initialProps:{enabled:true}});
  hook.rerender({enabled:false});
  await act(async()=>resolveFirst(new Response(null,{status:429,headers:{'Retry-After':'1800'}})));
  expect(hook.result.current.phase).toBe('off');

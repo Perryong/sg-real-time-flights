@@ -1,11 +1,11 @@
-import {getWindArea,type WeatherRegionId} from './regions';
+import type {WeatherRegionId} from './regions';
 import {parseWeather,type AirportOutlookWeather,type WeatherData,type WeatherLayer} from './weather';
 export type WeatherLoad={phase:'ready';data:WeatherData}|{phase:'off'|'loading'|'paused';message:string}|{phase:'error';message:string;cached?:AirportOutlookWeather};
 export interface WeatherGate {notBefore:number;awaitingProvider?:boolean}
 /** One bounded request per enabled layer; the gate survives toggle changes. */
 export function createWeatherPolling(base:string,layer:WeatherLayer,gate:WeatherGate,onState:(state:WeatherLoad)=>void,region:WeatherRegionId='singapore'){
  const outlook=layer==='changi_outlook';
- const nationwide=layer==='wind_regional'&&!!getWindArea(region);
+ const malaysiaWind=layer==='wind_regional'&&region!=='singapore';
  const outlookRecheck=15000;
  const interval=layer==='wind'?60000:layer==='wind_regional'||outlook?900000:300000;
  const loading:WeatherLoad={phase:'loading',message:'Loading weather…'};
@@ -67,7 +67,7 @@ export function createWeatherPolling(base:string,layer:WeatherLayer,gate:Weather
    if(enabled){
     if(!pending||controller?.signal.aborted)onState(loading);
     void poll();
-   }else if(!nationwide)controller?.abort('disposed');
+   }else if(!malaysiaWind)controller?.abort('disposed');
   },
   dispose(){
    disposed=true;enabled=false;clearTimeout(timer);controller?.abort('disposed');
