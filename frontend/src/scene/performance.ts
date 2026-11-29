@@ -7,6 +7,7 @@ export interface SceneMetrics {
   aircraftCount: number;
   visibleCount: number;
   cameraHeight?: number;
+  cameraCenter?: { lat: number; lon: number };
   followOffset?: { east: number; north: number; up: number };
 }
 declare global {

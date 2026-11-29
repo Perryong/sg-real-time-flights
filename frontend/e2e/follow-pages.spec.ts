@@ -33,24 +33,24 @@ test('regional follow falls back from satellite, pauses stale data and exits whe
  await page.clock.install({time:new Date(now*1000)});
  const requests:string[]=[];
  await page.route('https://sg-changi-feed-test.vercel.app/api/aircraft*',route=>{
-  const foreign=new URL(route.request().url()).searchParams.get('region')==='london';
-  requests.push(foreign?'london':'singapore');
+  const foreign=new URL(route.request().url()).searchParams.get('region')==='tokyo';
+  requests.push(foreign?'tokyo':'singapore');
   const frame=structuredClone(fixture.frames[0]);
-  Object.assign(frame,{mode:'live',scenario_time:null,server_time:now,epoch:foreign?'london':'singapore'});
+  Object.assign(frame,{mode:'live',scenario_time:null,server_time:now,epoch:foreign?'tokyo':'singapore'});
   Object.assign(frame.status,{mode:'live',upstream_state:'healthy',collection_mode:'on_demand',movements:null,last_success:now});
   const t=frame.tracks[0];t.id='live:icao24:abc123';
-  Object.assign(t.latest,{id:t.id,mode:'live',callsign:foreign?'LONDON TEST':'SG TEST',lat:foreign?51.5:1.36,lon:foreign?-0.4:104,ground:false,alt_geom_m:12500,position_time:now,provider_time:now,receipt_time:now});
+  Object.assign(t.latest,{id:t.id,mode:'live',callsign:foreign?'TOKYO TEST':'SG TEST',lat:foreign?35.55:1.36,lon:foreign?139.78:104,ground:false,alt_geom_m:12500,position_time:now,provider_time:now,receipt_time:now});
   t.history=[t.latest];frame.tracks=[t];
   return route.fulfill({json:frame,headers:{'access-control-allow-origin':'*'}});
  });
  await page.route('https://tiles.maps.eox.at/**',r=>r.abort());
  await page.goto('./');
  await expect(page.getByRole('button',{name:'Select SG TEST'})).toBeVisible();
- await page.getByLabel('Map region',{exact:true}).selectOption('london');
- await expect(page.getByRole('button',{name:'Select LONDON TEST'})).toBeVisible();
+ await page.getByLabel('Map region',{exact:true}).selectOption('tokyo');
+ await expect(page.getByRole('button',{name:'Select TOKYO TEST'})).toBeVisible();
  await expect(page.getByRole('button',{name:'Select SG TEST'})).toHaveCount(0);
  await expect(page.getByLabel('Detected landings')).toHaveCount(0);
- await page.getByRole('button',{name:'Select LONDON TEST'}).click();
+ await page.getByRole('button',{name:'Select TOKYO TEST'}).click();
  await page.getByRole('button',{name:'Follow aircraft',exact:true}).click();
  const panel=page.getByRole('region',{name:'3D aircraft follow'});
  await expect(panel).toBeVisible();
@@ -59,7 +59,7 @@ test('regional follow falls back from satellite, pauses stale data and exits whe
  await expect(panel.getByText(/View paused/)).toBeVisible();
  await page.clock.fastForward(101000);
  await expect(panel).toHaveCount(0);
- expect(requests).toContain('london');
+ expect(requests).toContain('tokyo');
 });
 
 for (const mobile of [false, true]) test(`follows and picks the rendered A320-200 on ${mobile ? 'mobile' : 'desktop'}`, async ({page}, testInfo) => {

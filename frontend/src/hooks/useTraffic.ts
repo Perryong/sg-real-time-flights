@@ -5,14 +5,17 @@ import { PlaybackController } from "../data/playback";
 import { fixtureUrl, liveAvailable, socketUrl, httpFeedUrl } from "../data/hosting";
 
 import { startPolling } from "../data/polling";
+import type { RegionId } from "../data/regions";
 
-export function useTraffic(region="singapore") {
+export function useTraffic(region: RegionId="singapore") {
   const [mode, setMode] = useState<Mode>(liveAvailable ? "live" : "simulated"),
     [snapshot, setSnapshot] = useState<Snapshot | null>(null),
     [transport, setTransport] = useState("connecting"),
     [error, setError] = useState<string | null>(null),
     [now, setNow] = useState(Date.now() / 1000),
     [playing, setPlaying] = useState(true);
+  const source = `${mode}:${region}`;
+  const [loadedSource, setLoadedSource] = useState(source);
   const generation = useRef(0),
     offset = useRef(0),
     synchronized = useRef(false),
@@ -32,6 +35,7 @@ export function useTraffic(region="singapore") {
     const myGeneration = ++generation.current;
     let connectionId = 0;
     let state: StreamState = { connectionId: 0, snapshot: null };
+    setLoadedSource(source);
     setSnapshot(null);
     setError(null);
     setTransport(mode === "live" ? "connecting" : "loading fixture");
@@ -184,7 +188,7 @@ export function useTraffic(region="singapore") {
       playback.current = null;
       document.removeEventListener("visibilitychange", resume);
     };
-  }, [mode, getNow, region]);
+  }, [mode, getNow, region, source]);
   const togglePlay = () => {
     const p = playback.current;
     if (p) {
@@ -204,9 +208,9 @@ export function useTraffic(region="singapore") {
   return {
     mode,
     setMode,
-    snapshot,
-    transport,
-    error,
+    snapshot: loadedSource===source?snapshot:null,
+    transport: loadedSource===source?transport:mode==='live'?'connecting':'loading fixture',
+    error: loadedSource===source?error:null,
     now,
     getNow,
     playing,

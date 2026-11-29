@@ -21,9 +21,9 @@ it('distinguishes model valid time from station observations and labels real rad
 });
 
 it('disables Changi outlook along with weather outside an eligible view',()=>{
- render(<WeatherControls {...props} unavailable="Weather covers Singapore only."/>);
+ render(<WeatherControls {...props} unavailable="Weather is unavailable in Tokyo."/>);
  expect(screen.getByRole('button',{name:'Changi outlook'}).hasAttribute('disabled')).toBe(true);
- expect(screen.getByText('Weather covers Singapore only.')).toBeTruthy();
+ expect(screen.getByText('Weather is unavailable in Tokyo.')).toBeTruthy();
 });
 it('does not present expired or missing model points as current wind',()=>{
  const view=render(<WeatherControls {...props} now={now+901}/>);

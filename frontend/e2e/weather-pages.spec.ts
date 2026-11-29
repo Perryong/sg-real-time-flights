@@ -388,9 +388,9 @@ for(const mobile of [false,true])test(`weather overlays and aircraft follow ${mo
   await page.getByRole('button',{name:'Return to map'}).click();
   await page.getByRole('button',{name:'Remove pin'}).click();
  }
- await page.getByLabel(mobile?'Map region':'Airspace region',{exact:true}).selectOption('london');
+ await page.getByLabel(mobile?'Map region':'Airspace region',{exact:true}).selectOption('tokyo');
  await weatherTab.click();
- await expect(radar).toBeDisabled();await expect(page.getByText('Weather covers Singapore only.')).toBeVisible();
+ await expect(radar).toBeDisabled();await expect(page.getByText('Weather is unavailable in Tokyo.')).toBeVisible();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
  expect(errors).toEqual([]);
  expect(await page.evaluate(()=>({failed:window.__changiBenchmark?.failed,frames:window.__changiBenchmark?.frames.length}))).toMatchObject({failed:false,frames:expect.any(Number)});
