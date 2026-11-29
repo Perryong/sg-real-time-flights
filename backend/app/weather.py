@@ -7,10 +7,12 @@ import os
 import time
 import uuid
 from email.utils import parsedate_to_datetime
+from functools import cache
 
 import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
+from . import regions
 from .cloud_cache import RedisCache, CacheUnavailable
 
 from copy import deepcopy
@@ -22,7 +24,7 @@ INTERVAL = {'wind': 60, 'radar': 300, 'wind_regional': 900, 'radar_wide': 300, '
 FRESH_AGE = {'wind': 600, 'radar': 900, 'wind_regional': 1800, 'radar_wide': 900, 'radar_history': 600}
 RADAR_HOST = 'dgs-backend-app-assets-production.s3.ap-southeast-1.amazonaws.com'
 OPEN_METEO_URL = 'https://api.open-meteo.com/v1/forecast'
-SINGAPORE = timezone(timedelta(hours=8))
+LOCAL_TIME = timezone(timedelta(hours=8))
 URLS = {
     'speed': 'https://api-open.data.gov.sg/v2/real-time/api/wind-speed',
     'direction': 'https://api-open.data.gov.sg/v2/real-time/api/wind-direction',
@@ -33,11 +35,6 @@ URLS = {
 }
 
 
-# Same centre and radius as the Singapore aircraft region. A 125 km lattice
-# clipped to the circle gives 49 fixed coordinates, conservatively 4,704
-# location calls/day at the shared 900-second cadence (including crashes).
-REGIONAL_CENTER = (1.3644, 103.9915)
-CHANGI_LOCATION = {'name': 'Changi Airport', 'lat': 1.3644, 'lon': 103.9915}
 OUTLOOK_CURRENT = {
     'humidity_pct': ('relative_humidity_2m', '%', 0, 100),
     'pressure_msl_hpa': ('pressure_msl', 'hPa', 850, 1100),
@@ -49,15 +46,50 @@ OUTLOOK_DAILY = {
 }
 OUTLOOK_CODES = {0, 1, 2, 3, 45, 48, 51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 71, 73, 75, 77,
                  80, 81, 82, 85, 86, 95, 96, 97, 99}
+MODEL_LAYERS = {'wind_regional', 'changi_outlook'}
 
 
-def regional_grid():
-    lat, lon = map(math.radians, REGIONAL_CENTER)
+@dataclass(frozen=True)
+class WeatherArea:
+    id: str
+    name: str
+    lat: float
+    lon: float
+    radius: int
+    spacing: int
+    timezone_name: str
+
+    @property
+    def center(self):
+        return (self.lat, self.lon)
+
+    @property
+    def location(self):
+        return {'name': self.name, 'lat': self.lat, 'lon': self.lon}
+
+
+SINGAPORE_AREA = WeatherArea('singapore', 'Changi Airport', *regions.REGIONS['singapore'], 125, 'Asia/Singapore')
+
+
+def weather_area(region):
+    if region == SINGAPORE_AREA.id:
+        return SINGAPORE_AREA
+    airport = regions.MALAYSIA_AIRPORTS.get(region)
+    if airport:
+        return WeatherArea(region, airport['name'], *regions.REGIONS[region], 100, 'Asia/Kuala_Lumpur')
+    return None
+
+
+@cache
+def regional_grid(area=SINGAPORE_AREA):
+    lat, lon = map(math.radians, area.center)
+    steps = area.radius // area.spacing
     points = []
-    for north in range(-4, 5):
-        for east in range(-4, 5):
-            if north*north + east*east > 16: continue
-            angle = math.hypot(north, east) * 125 / 6371
+    for north in range(-steps, steps + 1):
+        for east in range(-steps, steps + 1):
+            distance = math.hypot(north, east) * area.spacing
+            if distance > area.radius: continue
+            angle = distance / 6371
             bearing = math.atan2(east, north)
             target_lat = math.asin(math.sin(lat)*math.cos(angle) + math.cos(lat)*math.sin(angle)*math.cos(bearing))
             target_lon = lon + math.atan2(math.sin(bearing)*math.sin(angle)*math.cos(lat),
@@ -67,20 +99,20 @@ def regional_grid():
 
 
 REGIONAL_GRID = regional_grid()
-REGIONAL_BY_ID = {point['id']: point for point in REGIONAL_GRID}
 
 
-def distance_km(lat, lon, origin=REGIONAL_CENTER):
+def distance_km(lat, lon, origin=SINGAPORE_AREA.center):
     a, b = math.radians(lat), math.radians(origin[0])
     hav = math.sin((a-b)/2)**2 + math.cos(a)*math.cos(b)*math.sin(math.radians(lon-origin[1])/2)**2
     return 12742 * math.asin(math.sqrt(min(1, max(0, hav))))
 
 
-def validate_model_position(lat, lon, requested):
+def validate_model_position(lat, lon, requested, area):
     number(lat, -90, 90); number(lon, -180, 180)
     # Nearest model cells can differ from requested coordinates. Retain the
     # actual returned position, but reject distant or out-of-region cells.
-    if distance_km(lat, lon) > 500.000001 or distance_km(lat, lon, (requested['lat'], requested['lon'])) > 30:
+    if (distance_km(lat, lon, area.center) > area.radius + .000001
+            or distance_km(lat, lon, (requested['lat'], requested['lon'])) > 30):
         raise ValueError('Model cell lies outside the requested region')
 
 
@@ -89,14 +121,14 @@ def history_window(now):
     return {'window_start': end - 3600, 'window_end': end}
 
 
-def empty_layer_data(layer, now=None):
+def empty_layer_data(layer, now=None, area=SINGAPORE_AREA):
     if layer == 'wind': return {'stations': []}
     if layer == 'wind_regional':
-        return {'kind': 'model', 'source': 'Open-Meteo', 'height_m': 10, 'coverage_km': 500, 'points': []}
+        return {'kind': 'model', 'source': 'Open-Meteo', 'height_m': 10, 'coverage_km': area.radius, 'points': []}
     if layer == 'radar_history':
         return {'range_km': 480, **history_window(now), 'frames': [], 'expected_frames': 13}
     if layer == 'changi_outlook':
-        return {'source': 'Open-Meteo', 'location': CHANGI_LOCATION, 'current': dict.fromkeys(OUTLOOK_CURRENT), 'daily': []}
+        return {'source': 'Open-Meteo', 'location': area.location, 'current': dict.fromkeys(OUTLOOK_CURRENT), 'daily': []}
     return {'radar': None, **({'range_km': 480} if layer == 'radar_wide' else {})}
 
 
@@ -129,11 +161,14 @@ def data_body(payload):
     return payload['data']
 
 
-def envelope(layer, now, observed=None, message=None):
-    return {'layer': layer, 'state': 'fresh' if observed is not None else 'unavailable',
-            'observed_at': observed, 'fetched_at': now if observed is not None else None,
-            'retry_after': INTERVAL[layer], 'message': message,
-            **empty_layer_data(layer, now)}
+def envelope(layer, now, observed=None, message=None, area=SINGAPORE_AREA):
+    frame = {'layer': layer, 'state': 'fresh' if observed is not None else 'unavailable',
+             'observed_at': observed, 'fetched_at': now if observed is not None else None,
+             'retry_after': INTERVAL[layer], 'message': message,
+             **empty_layer_data(layer, now, area)}
+    if area != SINGAPORE_AREA:
+        frame['region'] = area.id
+    return frame
 
 
 def image_url(value):
@@ -145,11 +180,12 @@ def image_url(value):
     return value
 
 
-def validate_frame(frame, now):
+def validate_frame(frame, now, area=SINGAPORE_AREA):
     """Redis is also a data boundary: corrupted state must not escape to clients."""
     try:
         layer = frame['layer']
         if layer not in INTERVAL or frame['state'] not in ('fresh', 'stale', 'unavailable'): raise ValueError()
+        if frame.get('region', SINGAPORE_AREA.id) != area.id: raise ValueError('Cached weather region does not match request')
         number(frame['retry_after'], 0, 315360000)
         if frame['message'] is not None and not isinstance(frame['message'], str): raise ValueError()
         if frame['observed_at'] is not None: number(frame['observed_at'], 0, now+60)
@@ -158,7 +194,7 @@ def validate_frame(frame, now):
             validate_history(frame, now)
             return
         if layer == 'changi_outlook':
-            validate_outlook(frame)
+            validate_outlook(frame, area)
             return
         if frame['state'] != 'unavailable' and (frame['observed_at'] is None or frame['fetched_at'] is None
                 or not frame['stations' if layer == 'wind' else 'points' if layer == 'wind_regional' else 'radar']):
@@ -170,13 +206,14 @@ def validate_frame(frame, now):
                 number(station['lat'], 1, 1.6); number(station['lon'], 103.5, 104.2)
                 number(station['speed_mps'], 0, 103); number(station['from_deg'], 0, 360)
         elif layer == 'wind_regional':
-            if any(frame[key] != value for key, value in empty_layer_data(layer).items() if key != 'points'): raise ValueError()
-            if not isinstance(frame['points'], list) or len(frame['points']) > len(REGIONAL_GRID): raise ValueError()
+            if any(frame[key] != value for key, value in empty_layer_data(layer, area=area).items() if key != 'points'): raise ValueError()
+            grid = {point['id']: point for point in regional_grid(area)}
+            if not isinstance(frame['points'], list) or len(frame['points']) > len(grid): raise ValueError()
             seen = set()
             for point in frame['points']:
                 ident = point['id']
-                if not isinstance(ident, str) or ident not in REGIONAL_BY_ID or ident in seen: raise ValueError()
-                validate_model_position(point['lat'], point['lon'], REGIONAL_BY_ID[ident])
+                if not isinstance(ident, str) or ident not in grid or ident in seen: raise ValueError()
+                validate_model_position(point['lat'], point['lon'], grid[ident], area)
                 number(point['speed_mps'], 0, 103); number(point['from_deg'], 0, 360)
                 seen.add(ident)
         elif layer == 'radar_wide' and frame['range_km'] != 480: raise ValueError()
@@ -212,7 +249,7 @@ def validate_history(frame, now):
 
 
 def outlook_dates(now):
-    today = datetime.fromtimestamp(now, SINGAPORE).date()
+    today = datetime.fromtimestamp(now, LOCAL_TIME).date()
     return [(today + timedelta(days=offset)).isoformat() for offset in range(1, 6)]
 
 
@@ -224,8 +261,8 @@ def outlook_measurement(key, value, low, high):
     return value
 
 
-def validate_outlook(frame):
-    if frame['source'] != 'Open-Meteo' or frame['location'] != CHANGI_LOCATION: raise ValueError()
+def validate_outlook(frame, area):
+    if frame['source'] != 'Open-Meteo' or frame['location'] != area.location: raise ValueError()
     current, daily = frame['current'], frame['daily']
     if not isinstance(current, dict) or current.keys() != OUTLOOK_CURRENT.keys() or not isinstance(daily, list):
         raise ValueError()
@@ -244,7 +281,7 @@ def validate_outlook(frame):
             raise ValueError('Inverted forecast temperatures')
 
 
-def render_outlook(frame, now):
+def render_outlook(frame, now, area):
     observed, fetched = frame['observed_at'], frame['fetched_at']
     current_age = now - observed if observed is not None else math.inf
     daily_age = now - fetched if fetched is not None else math.inf
@@ -255,18 +292,19 @@ def render_outlook(frame, now):
     has_current = any(value is not None for value in frame['current'].values())
     has_daily = any(day[key] is not None for day in frame['daily'] for key in OUTLOOK_DAILY)
     if not has_current and not has_daily:
-        frame.update(state='unavailable', message=frame['message'] or 'Changi outlook is unavailable')
+        location = 'Changi' if area == SINGAPORE_AREA else area.name
+        frame.update(state='unavailable', message=frame['message'] or f'{location} outlook is unavailable')
     elif (has_current and current_age > 1800) or (has_daily and daily_age > 3600):
         frame['state'] = 'stale'
     return frame
 
 
-def render(frame, now):
-    validate_frame(frame, now)
+def render(frame, now, area=SINGAPORE_AREA):
+    validate_frame(frame, now, area)
     result = deepcopy(frame)
     layer = result['layer']; observed = result['observed_at']
     if layer == 'changi_outlook':
-        return render_outlook(result, now)
+        return render_outlook(result, now, area)
     if layer == 'radar_history':
         result['frames'] = [radar for radar in result['frames'] if radar['expires_at'] > now]
         fetched = result['fetched_at']
@@ -285,7 +323,7 @@ def render(frame, now):
         result.update(state='unavailable', radar=None, message='Radar image has expired')
     elif age > (3600 if layer == 'wind_regional' else 1800):
         result.update(state='unavailable', message='Weather observations are too old')
-        result.update(empty_layer_data(layer))
+        result.update(empty_layer_data(layer, area=area))
     elif age > FRESH_AGE[layer]:
         result.update(state='stale', message=result['message'] or 'Weather observations are delayed')
     return result
@@ -342,11 +380,12 @@ def normalize_wind(speed, direction, now):
         raise ValueError('Invalid wind response') from None
 
 
-def normalize_regional_wind(payload, now):
-    if not isinstance(payload, list) or len(payload) != len(REGIONAL_GRID):
+def normalize_regional_wind(payload, now, area=SINGAPORE_AREA):
+    grid = regional_grid(area)
+    if not isinstance(payload, list) or len(payload) != len(grid):
         raise ValueError('Incomplete regional model batch')
     readings = []
-    for raw, requested in zip(payload, REGIONAL_GRID):
+    for raw, requested in zip(payload, grid):
         try:
             if raw['utc_offset_seconds'] != 0: raise ValueError()
             units, current = raw['current_units'], raw['current']
@@ -355,7 +394,7 @@ def normalize_regional_wind(payload, now):
                     or current['interval'] != 900): raise ValueError()
             valid = number(current['time'], 0, now+60)
             lat, lon = raw['latitude'], raw['longitude']
-            validate_model_position(lat, lon, requested)
+            validate_model_position(lat, lon, requested, area)
             speed = number(current['wind_speed_10m'], 0, 103)
             direction = number(current['wind_direction_10m'], 0, 360) % 360
             readings.append((valid, {'id': requested['id'], 'lat': lat, 'lon': lon, 'speed_mps': speed, 'from_deg': direction}))
@@ -363,9 +402,9 @@ def normalize_regional_wind(payload, now):
             continue
     if not readings: raise ValueError('No usable regional model points')
     valid = max(at for at, _ in readings)
-    result = envelope('wind_regional', now, valid)
+    result = envelope('wind_regional', now, valid, area=area)
     result['points'] = [point for at, point in readings if at == valid]
-    return render(result, now)
+    return render(result, now, area)
 
 
 def outlook_fields(fields, units, data, index=None):
@@ -383,15 +422,15 @@ def outlook_fields(fields, units, data, index=None):
     return result
 
 
-def normalize_changi_outlook(payload, now):
-    if (not isinstance(payload, dict) or payload.get('error') or payload.get('timezone') != 'Asia/Singapore'
+def normalize_outlook(payload, now, area):
+    if (not isinstance(payload, dict) or payload.get('error') or payload.get('timezone') != area.timezone_name
             or payload.get('utc_offset_seconds') != 28800):
-        raise ValueError('Invalid Changi outlook timezone')
+        raise ValueError('Invalid airport outlook timezone')
     lat = number(payload.get('latitude'), -90, 90)
     lon = number(payload.get('longitude'), -180, 180)
-    if distance_km(lat, lon, (CHANGI_LOCATION['lat'], CHANGI_LOCATION['lon'])) > 30:
-        raise ValueError('Model cell lies outside Changi')
-    result = envelope('changi_outlook', now)
+    if distance_km(lat, lon, area.center) > 30:
+        raise ValueError('Model cell lies outside the requested airport area')
+    result = envelope('changi_outlook', now, area=area)
     current, units = payload.get('current'), payload.get('current_units')
     if isinstance(current, dict) and isinstance(units, dict) and units.get('time') == 'iso8601':
         raw_time = current.get('time')
@@ -399,7 +438,7 @@ def normalize_changi_outlook(payload, now):
             if not isinstance(raw_time, str) or 'T' not in raw_time: raise ValueError()
             valid = datetime.fromisoformat(raw_time)
             if valid.tzinfo is not None: raise ValueError()
-            result['observed_at'] = number(valid.replace(tzinfo=SINGAPORE).timestamp(), 0, now+60)
+            result['observed_at'] = number(valid.replace(tzinfo=LOCAL_TIME).timestamp(), 0, now+60)
             result['current'] = outlook_fields(OUTLOOK_CURRENT, units, current)
         except ValueError:
             pass
@@ -416,7 +455,7 @@ def normalize_changi_outlook(payload, now):
                 result['daily'].append({'date': day, **fields})
     if not any(value is not None for value in result['current'].values()) and not any(
             day[key] is not None for day in result['daily'] for key in OUTLOOK_DAILY):
-        raise ValueError('No usable Changi outlook fields')
+        raise ValueError('No usable airport outlook fields')
     result.update(state='fresh', fetched_at=now)
     return result
 
@@ -508,9 +547,22 @@ if retry > now then
   end
   return {'cached', payload, tostring(retry-now)}
 end
+local units = tonumber(ARGV[7])
+local budget = KEYS[2] .. ':open-meteo:malaysia'
+local reserved = 0
+if units > 0 then
+  local used_until = tonumber(redis.call('GET', budget) or '0')
+  reserved = math.max(now, used_until) + units * 20
+  local wait = reserved - now - 400 * 20
+  if wait > 0 then
+    if payload == '' then return {'limited', tostring(wait)} end
+    return {'cached', payload, tostring(wait)}
+  end
+end
 local lease = redis.call('SET', KEYS[1] .. ':lease', ARGV[2], 'NX', 'EX', 35)
 if not lease then return {'cached', payload, '5'} end
 -- Reserve before provider I/O; an expired lease after a crash cannot repoll.
+if units > 0 then redis.call('SET', budget, reserved, 'EX', reserved-now) end
 local reservation = tonumber(ARGV[5])
 redis.call('SET', KEYS[1] .. ':retry', now+reservation, 'EX', reservation)
 return {'refresh', payload, tostring(reservation)}
@@ -546,9 +598,15 @@ class WeatherClaim:
 
 
 class WeatherCache(RedisCache):
-    def __init__(self, client, url, secret, layer, prefix='changi:weather:v1'):
-        super().__init__(client, url, secret, prefix + ':' + layer, rate_prefix=prefix)
+    def __init__(self, client, url, secret, layer, area=SINGAPORE_AREA, prefix='changi:weather:v1'):
+        scoped_prefix = prefix if area == SINGAPORE_AREA else prefix + ':' + area.id
+        super().__init__(client, url, secret, scoped_prefix + ':' + layer, rate_prefix=prefix)
         self.layer = layer
+        self.area = area
+        self.provider_units = 0
+        if area != SINGAPORE_AREA:
+            if layer == 'changi_outlook': self.provider_units = 1
+            if layer == 'wind_regional': self.provider_units = len(regional_grid(area))
 
     @property
     def month_key(self):
@@ -562,7 +620,8 @@ class WeatherCache(RedisCache):
         digest = hashlib.sha256((self.secret+viewer).encode()).hexdigest()[:24]
         result = await self.command('EVAL', CLAIM, 3, self.prefix, self.rate_prefix,
                                     self.rate_prefix + ':month:' + start.strftime('%Y-%m'),
-                                    digest, token, int(start.timestamp()), int(end.timestamp()), max(300, INTERVAL[self.layer]), self.layer)
+                                    digest, token, int(start.timestamp()), int(end.timestamp()),
+                                    max(300, INTERVAL[self.layer]), self.layer, self.provider_units)
         if not isinstance(result, list) or not result: raise CacheUnavailable()
         if result[0] == 'limited': raise WeatherLimited(int(result[1]))
         if result[0] == 'pending': raise OutlookPending()
@@ -601,13 +660,15 @@ class WeatherFeed:
 
     async def fetch(self, name, params=None):
         key = os.getenv('DATAGOV_API_KEY', '') if URLS[name].startswith('https://api-open.data.gov.sg/') else ''
+        area = self.cache.area
         if name == 'wind_regional':
-            params = {'latitude': ','.join(str(p['lat']) for p in REGIONAL_GRID),
-                      'longitude': ','.join(str(p['lon']) for p in REGIONAL_GRID),
+            grid = regional_grid(area)
+            params = {'latitude': ','.join(str(p['lat']) for p in grid),
+                      'longitude': ','.join(str(p['lon']) for p in grid),
                       'current': 'wind_speed_10m,wind_direction_10m', 'wind_speed_unit': 'ms',
                       'timeformat': 'unixtime', 'timezone': 'UTC', 'forecast_days': 1, 'cell_selection': 'nearest'}
         elif name == 'changi_outlook':
-            params = {'latitude': CHANGI_LOCATION['lat'], 'longitude': CHANGI_LOCATION['lon'], 'timezone': 'Asia/Singapore',
+            params = {'latitude': area.lat, 'longitude': area.lon, 'timezone': area.timezone_name,
                       'current': ','.join(field[0] for field in OUTLOOK_CURRENT.values()),
                       'daily': ','.join(field[0] for field in OUTLOOK_DAILY.values()), 'forecast_days': 6}
         try:
@@ -625,14 +686,15 @@ class WeatherFeed:
             raise ProviderFailure('Weather provider returned no usable observations') from None
 
     async def snapshot(self, viewer):
-        layer = self.cache.layer
+        layer, area = self.cache.layer, self.cache.area
         claim = await self.cache.claim(viewer)
         previous = claim.state
         if previous.get('frame'):
-            validate_frame(previous['frame'], self.clock())
+            validate_frame(previous['frame'], self.clock(), area)
             if previous['frame']['layer'] != layer: raise ValueError('Cached weather layer does not match request')
         if not claim.token:
-            frame = render(previous.get('frame') or envelope(layer, self.clock(), message='Weather update is pending'), self.clock())
+            last = previous.get('frame') or envelope(layer, self.clock(), message='Weather update is pending', area=area)
+            frame = render(last, self.clock(), area)
             frame['retry_after'] = claim.retry_after
             if frame['state'] == 'unavailable': raise WeatherUnavailable(frame)
             return frame
@@ -645,13 +707,13 @@ class WeatherFeed:
                     direction = await self.fetch('direction')
                     frame = normalize_wind(speed, direction, self.clock())
                 elif layer == 'wind_regional':
-                    frame = normalize_regional_wind(await self.fetch(layer), self.clock())
+                    frame = normalize_regional_wind(await self.fetch(layer), self.clock(), area)
                 elif layer == 'changi_outlook':
-                    frame = normalize_changi_outlook(await self.fetch(layer), self.clock())
+                    frame = normalize_outlook(await self.fetch(layer), self.clock(), area)
                 elif layer == 'radar_history':
                     now = self.clock()
                     window = history_window(now)
-                    days = dict.fromkeys(datetime.fromtimestamp(window[key], SINGAPORE).strftime('%Y-%m-%d')
+                    days = dict.fromkeys(datetime.fromtimestamp(window[key], LOCAL_TIME).strftime('%Y-%m-%d')
                                          for key in ('window_end', 'window_start'))
                     payloads = [await self.fetch('radar_wide', {'date': day}) for day in days]
                     frame = normalize_radar_history(payloads, now)
@@ -665,15 +727,15 @@ class WeatherFeed:
             if isinstance(error, ProviderFailure):
                 retry = max(retry, error.retry_after or 0)
                 denied, message = error.denied, error.message
-            last = previous.get('frame') or envelope(layer, self.clock())
-            frame = dict(last) if layer == 'changi_outlook' else render(last, self.clock())
+            last = previous.get('frame') or envelope(layer, self.clock(), area=area)
+            frame = dict(last) if layer == 'changi_outlook' else render(last, self.clock(), area)
             if frame['state'] == 'fresh': frame['state'] = 'stale'
             frame['message'] = message
         frame['retry_after'] = retry
         if not await self.cache.publish(claim.token, {'frame': frame, 'failures': failures}, retry, denied):
             raise CacheUnavailable()
         if layer == 'changi_outlook':
-            frame = render(frame, self.clock())
+            frame = render(frame, self.clock(), area)
         if frame['state'] == 'unavailable': raise WeatherUnavailable(frame)
         return frame
 
@@ -683,29 +745,38 @@ router = APIRouter()
 
 @router.get('/api/weather')
 async def weather(request: Request):
-    layer = request.query_params.get('layer')
+    query = request.query_params
+    layer = query.get('layer')
     headers = {'Cache-Control': 'no-store'}
-    if layer not in INTERVAL or len(request.query_params.getlist('layer')) != 1 or any(k != 'layer' for k in request.query_params):
+    if layer not in INTERVAL or len(query.getlist('layer')) != 1 or set(query) - {'layer', 'region'}:
         return JSONResponse({'error': 'Choose layer=' + ', '.join(INTERVAL)}, status_code=400, headers=headers)
+    area = weather_area(query.get('region', SINGAPORE_AREA.id))
+    if area is None or len(query.getlist('region')) > 1:
+        return JSONResponse({'error': 'Choose Singapore or an available Malaysia airport'}, status_code=400, headers=headers)
+    if area != SINGAPORE_AREA and layer not in MODEL_LAYERS:
+        type_name = 'Observed wind' if layer == 'wind' else 'Rain radar'
+        frame = envelope(layer, time.time(), message=f'{type_name} is unavailable for {area.name}', area=area)
+        return JSONResponse(frame, status_code=503, headers={**headers, 'Retry-After': str(frame['retry_after'])})
     viewer = request.headers.get('x-vercel-forwarded-for') if os.getenv('VERCEL') else request.client.host if request.client else 'unknown'
     async with httpx.AsyncClient(follow_redirects=False) as client:
         cache = WeatherCache(client, os.getenv('KV_REST_API_URL', os.getenv('UPSTASH_REDIS_REST_URL', '')),
-                             os.getenv('KV_REST_API_TOKEN', os.getenv('UPSTASH_REDIS_REST_TOKEN', '')), layer)
+                             os.getenv('KV_REST_API_TOKEN', os.getenv('UPSTASH_REDIS_REST_TOKEN', '')), layer, area)
         try:
             frame = await WeatherFeed(cache, client).snapshot(viewer or 'unknown')
             return JSONResponse(frame, headers={**headers, 'X-Response-Time': str(time.time()),
                                                 'Vercel-CDN-Cache-Control': 'public, s-maxage=15'})
         except OutlookPending:
-            frame = envelope(layer, time.time(), message='Loading the shared Changi outlook')
+            location = 'Changi' if area == SINGAPORE_AREA else area.name
+            frame = envelope(layer, time.time(), message=f'Loading the shared {location} outlook', area=area)
             frame['retry_after'] = 15
             return JSONResponse(frame, status_code=202, headers={**headers, 'Retry-After': '15'})
         except WeatherLimited as error:
-            frame = envelope(layer, time.time(), message='Weather request allowance reached; retry later')
+            frame = envelope(layer, time.time(), message='Weather request allowance reached; retry later', area=area)
             frame['retry_after'] = error.retry_after
             return JSONResponse(frame, status_code=429, headers={**headers, 'Retry-After': str(error.retry_after)})
         except WeatherUnavailable as error:
             return JSONResponse(error.frame, status_code=503, headers={**headers, 'Retry-After': str(error.frame['retry_after'])})
         except (CacheUnavailable, ValueError, KeyError, TypeError):
-            frame = envelope(layer, time.time(), message='Shared weather cache is temporarily unavailable')
+            frame = envelope(layer, time.time(), message='Shared weather cache is temporarily unavailable', area=area)
             frame['retry_after'] = 60
             return JSONResponse(frame, status_code=503, headers={**headers, 'Retry-After': '60'})
