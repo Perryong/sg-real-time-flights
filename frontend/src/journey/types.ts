@@ -29,6 +29,16 @@ export interface Journey {
   arrivalTime?: number | null;
 }
 
+export interface CompletedLeg {
+  icao: string;
+  start: number;
+  callsign: string | null;
+  origin: Airport | null;
+  destination: Airport | null;
+  direction: "arrival" | "departure";
+  eventTime: number | null;
+}
+
 const JOURNEY_GAP_SECONDS = 15 * 60;
 
 export function journeyTrackGap(previous: JourneyPoint, next: JourneyPoint) {

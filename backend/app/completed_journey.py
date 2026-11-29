@@ -1,9 +1,10 @@
 """Dated journeys observed by FlyItalyADSB's receiver network."""
 import asyncio
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta, timezone
 import re
 import time
+import uuid
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -21,13 +22,17 @@ DISABLED = 'Completed journeys are unavailable on this server.'
 UNAVAILABLE = 'FlyItalyADSB journey history is temporarily unavailable.'
 LIMITED = 'Completed journey lookups have reached their current limit.'
 DATE = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
+TIMESTAMP = re.compile(r'[0-9]{1,12}')
+COVERAGE = 'FlyItalyADSB has no flight history coverage for this UTC date yet.'
 TRACE_STALE, TRACE_LEG_START = 1, 2
+TRACE_CACHE_POINTS = 8000
 TRANSIENT_ERRORS = (httpx.HTTPError, TimeoutError, ValueError, OverflowError)
 
 
 @dataclass(frozen=True)
 class ObservedLeg:
     icao: str
+    callsign: str | None
     start: int
     end: int
     origin: dict | None
@@ -36,8 +41,23 @@ class ObservedLeg:
     arrival: int | None
 
 
+@dataclass(frozen=True)
+class AirportArchive:
+    legs: list[tuple[str, ObservedLeg]] | None
+    reason: str | None = None
+    retryable: bool = False
+
+
 def utc_day(timestamp):
     return datetime.fromtimestamp(timestamp, timezone.utc).date()
+
+
+def in_coverage(coverage, day):
+    if not isinstance(coverage, dict):
+        return False
+    lower, upper, missing = coverage.get('from'), coverage.get('to'), coverage.get('missing')
+    return isinstance(lower, str) and isinstance(upper, str) and isinstance(missing, list) and (
+        lower <= day <= upper and day not in missing)
 
 
 def observed_endpoint(value, start, end):
@@ -55,23 +75,57 @@ def observed_endpoint(value, start, end):
 
 
 def observed_leg(row, day, now):
+    if not isinstance(row, dict):
+        raise ValueError('Invalid observed leg')
     icao = label(row.get('icao'))
     start, end = row.get('first_seen'), row.get('last_seen')
     if not icao or not HEX.fullmatch(icao.lower()) or type(start) is not int or type(end) is not int:
         raise ValueError('Invalid observed leg')
-    if not 0 < start < end <= now or end - start > MAX_LEG_SECONDS or utc_day(start) != day:
+    if not 0 < start < end <= now or end - start > MAX_LEG_SECONDS or day is not None and utc_day(start) != day:
         raise ValueError('Invalid observed leg times')
     origin, departure = observed_endpoint(row.get('from'), start, end)
     destination, arrival = observed_endpoint(row.get('to'), start, end)
-    return ObservedLeg(icao.lower(), start, end, origin, departure, destination, arrival)
+    callsign = label(row.get('callsign'))
+    callsign = normalized_callsign(callsign) if callsign else None
+    if callsign and not CALLSIGN.fullmatch(callsign):
+        callsign = None
+    return ObservedLeg(icao.lower(), callsign, start, end, origin, departure, destination, arrival)
 
 
-def trace_points(payload, leg, day):
+def archive_index(payload, day, direction, now):
+    if payload is None or 'coverage' in payload and not in_coverage(payload['coverage'], day):
+        return {'failure':'coverage'}
+    rows = payload.get('flights')
+    if (not isinstance(rows, list) or payload.get('date', day) != day
+            or payload.get('type', direction) != direction):
+        raise ValueError('Invalid airport flight history')
+    legs = []
+    for row in rows:
+        try:
+            legs.append(asdict(observed_leg(row, None, now)))
+        except ValueError:
+            continue
+    if rows and not legs:
+        raise ValueError('No valid observed legs in airport flight history')
+    return {'legs':legs}
+
+
+def airport_leg_summary(direction, leg):
+    return {'icao':leg.icao, 'start':leg.start, 'callsign':leg.callsign, 'origin':leg.origin,
+        'destination':leg.destination, 'direction':direction,
+        'eventTime':leg.arrival if direction == 'arrival' else leg.departure}
+
+
+def completed_result(field, result, reason=None, retryable=False):
+    return {field:result, **({'reason':reason} if reason else {}), **({'retryable':True} if retryable else {})}
+
+
+def trace_points(payload, aircraft, day):
     if payload is None:
         return []
     icao = label(payload.get('icao'))
     base, trace = number(payload.get('timestamp')), payload.get('trace')
-    if not icao or icao.lower() != leg.icao or base is None or not isinstance(trace, list):
+    if not icao or icao.lower() != aircraft or base is None or not isinstance(trace, list):
         raise ValueError('Invalid aircraft trace')
     midnight = datetime.combine(day, datetime.min.time(), timezone.utc).timestamp()
     points = {}
@@ -82,7 +136,7 @@ def trace_points(payload, leg, day):
         if offset is None or offset < 0 or lat is None or lon is None:
             continue
         timestamp = round(base + offset, 3)
-        if not (leg.start <= timestamp <= leg.end and midnight <= timestamp < midnight + 86400):
+        if not midnight <= timestamp < midnight + 86400:
             continue
         altitude = 0 if row[3] == 'ground' else number(row[3])
         if altitude is not None and not -10000 <= altitude <= 250000:
@@ -142,12 +196,9 @@ class CompletedJourneyService:
             history = await self.flight_history(callsign, today)
             if history is None:
                 return empty(UNAVAILABLE, retryable=True)
-            coverage = history['coverage']
-            lower, upper, missing = coverage.get('from'), coverage.get('to'), coverage.get('missing')
             day_text = day.isoformat()
-            if (not isinstance(lower, str) or not isinstance(upper, str) or not isinstance(missing, list)
-                    or not lower <= day_text <= upper or day_text in missing):
-                return empty('FlyItalyADSB has no flight history coverage for this UTC date yet.', retryable=True)
+            if not in_coverage(history['coverage'], day_text):
+                return empty(COVERAGE, retryable=True)
             rows = [row for row in history['flights'] if isinstance(row, dict) and row.get('day') == day_text
                 and isinstance(row.get('callsign'), str) and normalized_callsign(row['callsign']) == callsign]
             if not rows:
@@ -155,11 +206,7 @@ class CompletedJourneyService:
             if len(rows) != 1:
                 return empty('More than one flight matches this callsign and UTC date.')
             leg = observed_leg(rows[0], day, self.clock())
-            if not await self.cache.claim(key):
-                return await self.cache.get(key) or empty(UNAVAILABLE, retryable=True)
-            result, ttl = await self.journey(callsign, leg, day, today)
-            await self.cache.put(key, result, ttl)
-            return result
+            return await self.replay(key, callsign, leg, day, today)
         except JourneyAccessDenied:
             return empty(DISABLED)
         except CacheLimited:
@@ -167,16 +214,129 @@ class CompletedJourneyService:
         except (CacheUnavailable, *TRANSIENT_ERRORS):
             return empty(UNAVAILABLE, retryable=True)
 
+    async def airport_index(self, event_day, direction):
+        day = event_day.isoformat()
+        kind = direction + 's'
+        key = f'airport:WSSS:{day}:{kind}'
+        try:
+            cached = await self.cache.get(key)
+            if cached is not None:
+                return cached
+            if not await self.cache.claim(key):
+                for delay in (0, .15, .45, 1.2, 3.2):
+                    if delay:
+                        await asyncio.sleep(delay)
+                    if (cached := await self.cache.get(key)) is not None:
+                        return cached
+                return {'failure':'unavailable'}
+            try:
+                payload = await self.fetch('/flights/airport/WSSS', date=day, type=kind)
+                index = archive_index(payload, day, kind, self.clock())
+            except JourneyAccessDenied:
+                index = {'failure':'denied'}
+            except CacheLimited:
+                index = {'failure':'limited'}
+            except TRANSIENT_ERRORS:
+                index = {'failure':'unavailable'}
+            await self.cache.put(key, index, REFRESH_SECONDS if 'failure' in index else 6 * 3600)
+            return index
+        except CacheUnavailable:
+            return {'failure':'unavailable'}
+
+    async def archive(self, day, today):
+        # The airport index uses the Changi event date. Observed departures start at Changi,
+        # while an arrival within MAX_LEG_SECONDS can occur up to two UTC dates later.
+        days_ago = (today - day).days
+        last_offset = (MAX_LEG_SECONDS + 86399) // 86400
+        lookups = [(day, 'departure')] + [
+            (day + timedelta(days=offset), 'arrival') for offset in range(min(days_ago, last_offset + 1))]
+        indexes = await asyncio.gather(*(self.airport_index(*lookup) for lookup in lookups))
+        legs, missing = {}, set()
+        selected_day_available = False
+        for (event_day, direction), index in zip(lookups, indexes):
+            if 'failure' in index:
+                missing.add(direction + 's')
+                continue
+            selected_day_available |= event_day == day
+            for row in index['legs']:
+                leg = ObservedLeg(**row)
+                if utc_day(leg.start) == day:
+                    legs.setdefault((direction, leg.icao, leg.start), (direction, leg))
+        if not selected_day_available and not legs:
+            failures = {index['failure'] for index in indexes[:2]}
+            if 'denied' in failures:
+                return AirportArchive(None, DISABLED)
+            if failures == {'coverage'}:
+                return AirportArchive(None, COVERAGE, True)
+            return AirportArchive(None, LIMITED if 'limited' in failures else UNAVAILABLE, True)
+        notices = []
+        if missing:
+            notices.append(f"Some FlyItalyADSB {' and '.join(sorted(missing))} are unavailable for this search.")
+        if days_ago <= last_offset:
+            notices.append('Some Changi arrivals may appear after the next FlyItalyADSB UTC archive update.')
+        return AirportArchive(list(legs.values()), ' '.join(notices) or None, bool(notices))
+
+    async def list_legs(self, day, today):
+        archive = await self.archive(day, today)
+        legs = None if archive.legs is None else [
+            airport_leg_summary(direction, leg) for direction, leg in archive.legs]
+        if legs is not None:
+            legs.sort(key=lambda leg: leg['eventTime'] or 0, reverse=True)
+        return completed_result('legs', legs, archive.reason, archive.retryable)
+
+    async def lookup_leg(self, icao, start, day, today):
+        key = f'journey:leg:{icao}:{start}'
+        try:
+            cached = await self.cache.get(key)
+            if cached is not None:
+                return cached
+            archive = await self.archive(day, today)
+            leg = next((leg for _, leg in archive.legs or () if (leg.icao, leg.start) == (icao, start)), None)
+            if leg is None:
+                return empty(archive.reason or 'No matching Changi flight was observed by FlyItalyADSB on this UTC date.',
+                    retryable=archive.retryable)
+            return await self.replay(key, leg.callsign or icao.upper(), leg, day, today)
+        except (CacheUnavailable, *TRANSIENT_ERRORS):
+            return empty(UNAVAILABLE, retryable=True)
+
+    async def replay(self, key, callsign, leg, day, today):
+        token = uuid.uuid4().hex
+        if not await self.cache.claim(key, token):
+            return await self.cache.get(key) or empty(UNAVAILABLE, retryable=True)
+        result, ttl = await self.journey(callsign, leg, day, today)
+        if ttl is None:
+            await self.cache.release(key, token)
+        else:
+            await self.cache.put(key, result, ttl)
+        return result
+
+    async def leg_samples(self, leg, day, today):
+        key = f'trace:{leg.icao}:{day}'
+        cached = await self.cache.get(key)
+        if cached is None:
+            payload = await self.fetch(f'/history/{leg.icao}/{day}')
+            points = trace_points(payload, leg.icao, day)
+            if day < today and 0 < len(points) <= TRACE_CACHE_POINTS:
+                try:
+                    await self.cache.put(key, {'points':points}, REFRESH_SECONDS)
+                except CacheUnavailable:
+                    pass
+        else:
+            points = cached['points']
+        return [point for point in points if leg.start <= point['time'] <= leg.end]
+
     async def journey(self, callsign, leg, day, today):
         points, notices = [], []
-        track_incomplete = retryable = False
+        track_incomplete = retryable = limited = False
         end_day = utc_day(leg.end)
         for offset in range((end_day - day).days + 1):
             trace_day = day + timedelta(days=offset)
             try:
-                payload = await self.fetch(f'/history/{leg.icao}/{trace_day}')
-                samples = trace_points(payload, leg, trace_day)
-            except (JourneyAccessDenied, CacheLimited):
+                samples = await self.leg_samples(leg, trace_day, today)
+            except CacheLimited:
+                limited = retryable = True
+                break
+            except JourneyAccessDenied:
                 track_incomplete = retryable = True
                 break
             except TRANSIENT_ERRORS:
@@ -190,6 +350,8 @@ class CompletedJourneyService:
             notices.append('FlyItalyADSB did not observe the departure airport or time.')
         if leg.destination is None or leg.arrival is None:
             notices.append('FlyItalyADSB did not observe the arrival airport or time.')
+        if limited:
+            notices.append(LIMITED)
         if track_incomplete:
             notices.append('Some track positions are unavailable.' if points else 'Track positions are unavailable.')
         result = {'journey':{'id':f'flyitaly:{callsign}:{leg.icao}:{leg.start}', 'callsign':callsign,
@@ -199,30 +361,51 @@ class CompletedJourneyService:
             result['reason'] = ' '.join(notices)
         if retryable:
             result['retryable'] = True
+        if limited:
+            return result, None
         return result, REFRESH_SECONDS if retryable or end_day == today else 6 * 3600
 
 
 async def completed_journey_response(request: Request, settings, service, clock=time.time):
+    params = request.query_params
+    by_callsign = 'callsign' in params
+    by_leg = 'icao' in params or 'start' in params
+    field = 'journey' if by_callsign or by_leg else 'legs'
+    accepted = {'date', 'callsign'} if by_callsign else {'date', 'icao', 'start'} if by_leg else {'date'}
     if not settings.flyitaly_enabled or not settings.flyitaly_api_key or service is None:
-        result = empty(DISABLED)
+        result = completed_result(field, None, DISABLED)
     else:
-        params = request.query_params
         callsign = params.get('callsign', '').strip().upper()
+        icao = params.get('icao', '').strip().lower()
+        raw_start = params.get('start', '')
         raw_date = params.get('date', '')
         today = utc_day(clock())
         try:
             day = date.fromisoformat(raw_date) if DATE.fullmatch(raw_date) else None
         except ValueError:
             day = None
-        if (day is None or not CALLSIGN.fullmatch(callsign)
-                or any(key not in {'callsign', 'date'} or len(params.getlist(key)) != 1 for key in params)):
-            result = empty('A valid callsign and UTC date (YYYY-MM-DD) are required.')
+        if (day is None or set(params) != accepted or any(len(params.getlist(key)) != 1 for key in params)
+                or by_callsign and not CALLSIGN.fullmatch(callsign)):
+            reason = 'A valid callsign and UTC date (YYYY-MM-DD) are required.' if by_callsign else (
+                'A valid UTC date (YYYY-MM-DD) and leg identity are required.' if by_leg else
+                'A valid UTC date (YYYY-MM-DD) is required.')
+            result = completed_result(field, None, reason)
         elif not 1 <= (today - day).days <= HISTORY_DAYS:
-            result = empty('Choose one of the seven previous UTC dates.')
+            result = completed_result(field, None, 'Choose one of the seven previous UTC dates.')
         else:
             try:
                 async with asyncio.timeout(24):
-                    result = await service.lookup(callsign, day, today)
+                    if by_callsign:
+                        result = await service.lookup(callsign, day, today)
+                    elif by_leg:
+                        midnight = int(datetime.combine(day, datetime.min.time(), timezone.utc).timestamp())
+                        start = int(raw_start) if TIMESTAMP.fullmatch(raw_start) else 0
+                        if HEX.fullmatch(icao) and 0 < start and midnight <= start < midnight + 86400:
+                            result = await service.lookup_leg(icao, start, day, today)
+                        else:
+                            result = empty('A valid aircraft address and leg start time for this UTC date are required.')
+                    else:
+                        result = await service.list_legs(day, today)
             except TimeoutError:
-                result = empty(UNAVAILABLE, retryable=True)
+                result = completed_result(field, None, UNAVAILABLE, True)
     return JSONResponse(result, headers={'Cache-Control':'no-store'})

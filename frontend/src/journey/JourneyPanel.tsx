@@ -1,5 +1,6 @@
 import { Scan } from "lucide-react";
 import { useMemo } from "react";
+import { FlyItalyAttribution } from "./FlyItalyAttribution";
 import { journeySegmentBreak, journeyTrackGap, type Airport, type Journey, type JourneyPoint } from "./types";
 import "./journey.css";
 
@@ -182,10 +183,7 @@ export function JourneyPanel({ journey, selectedTime, onSelectTime, onFit, loadi
         </button>
       </header>
       <p className="journey-source">
-        {completed ? <>
-          Adapted receiver data from <a href="https://flyitalyadsb.com/data/api/docs/history/" target="_blank" rel="noreferrer">FlyItalyADSB</a>
-          {" · "}<a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noreferrer">CC BY-SA 4.0</a>
-        </> : <>
+        {completed ? <FlyItalyAttribution /> : <>
           <span>{regional ? "Regional observations" : "Confirmed flight leg"}</span>
           {journey.source && <> · <span>{journey.source}</span></>}
         </>}

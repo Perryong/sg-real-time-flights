@@ -75,7 +75,7 @@
   white-space: nowrap;
 }
 
-.completed-flight-edit {
+.completed-flight-back {
   flex: none;
   margin-inline-start: auto;
   color: var(--lime);
@@ -83,7 +83,7 @@
   min-height: 44px;
 }
 
-.completed-flight-edit:hover {
+.completed-flight-back:hover {
   text-decoration: underline;
 }
 
@@ -93,7 +93,7 @@
   margin-right: -6px;
 }
 
-.completed-flights p[id="completed-date-help"],
+.completed-flights #completed-date-help,
 .completed-flights-heading p,
 .completed-flight-feedback,
 .completed-flight-form label {
@@ -104,7 +104,8 @@
 
 .completed-flight-form {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 126px), 1fr));
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
   gap: 10px;
   margin-top: 13px;
 }
@@ -119,7 +120,7 @@
   color-scheme: dark;
   min-width: 0;
   width: 100%;
-  min-height: 40px;
+  min-height: 44px;
   padding: 5px 8px;
   border: 1px solid #49616e;
   border-radius: 6px;
@@ -127,18 +128,79 @@
   font-size: 14px;
 }
 
-.completed-flight-form input::placeholder {
-  color: #849ca9;
-}
-
 .completed-flight-form button {
-  grid-column: 1 / -1;
   min-height: 44px;
   font-size: 12px;
 }
 
-.completed-flight-feedback:not(:empty) {
+.completed-flight-feedback:not(:empty),
+.completed-flight-list-heading {
   margin-top: 14px;
+}
+
+.completed-flight-list-heading {
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.completed-flight-list {
+  list-style: none;
+  padding: 0;
+  margin: 6px 0 0;
+}
+
+.completed-flight-list li {
+  border-block-start: 1px solid var(--line);
+}
+
+.completed-flight-row {
+  width: 100%;
+  min-height: 48px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  text-align: left;
+  gap: 3px 8px;
+  border-radius: 4px;
+  padding: 7px 6px;
+  color: #adc0c9;
+  font-size: 12px;
+}
+
+.completed-flight-row:hover {
+  background: #22362e;
+}
+
+.completed-flight-row:focus-visible {
+  outline-offset: -2px;
+}
+
+.completed-flight-row strong {
+  color: #dce4e6;
+  font-size: 14px;
+}
+
+.completed-flight-time {
+  justify-self: end;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.completed-flight-route {
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.completed-flight-route svg {
+  flex: none;
+}
+
+.completed-flight-row-feedback:not(:empty) {
+  margin: 0 6px 8px;
 }
 
 .completed-flights .journey-panel {
@@ -159,7 +221,6 @@
 
 @media (pointer: coarse) {
   .completed-flight-form input {
-    min-height: 44px;
     font-size: 16px;
   }
 }

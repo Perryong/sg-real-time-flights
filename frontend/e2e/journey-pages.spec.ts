@@ -1,7 +1,8 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import fs from "node:fs";
 import type { Snapshot } from "../src/data/types";
 import type { Journey } from "../src/journey/types";
+import { stubMapTiles } from "./mapTile";
 import { visibleMarkers } from "./visibleMarkers";
 
 const leg: Journey = JSON.parse(fs.readFileSync("../tests/fixtures/journeys/sia132-20250518.json", "utf8"));
@@ -136,27 +137,153 @@ for (const mobile of [false, true]) {
   });
 }
 
-test("opens a completed flight without a live aircraft selection", async ({page}) => {
-  const date = new Date(Date.now() - 86400_000).toISOString().slice(0, 10);
-  const archive = { ...leg, status: "completed", source: "FlyItalyADSB" };
-  await page.route("**/api/aircraft*", route => route.fulfill({status:503, body:""}));
-  await page.route("**/api/weather*", route => route.fulfill({status:503, body:""}));
-  await page.route("**/api/journey/completed?*", route => {
-    const params = new URL(route.request().url()).searchParams;
-    expect(params.get("callsign")).toBe("SIA132");
-    expect(params.get("date")).toBe(date);
-    return route.fulfill({json:{journey:archive}});
+test.describe("completed Changi flights", () => {
+  test.use({timezoneId: "Pacific/Kiritimati"});
+  test.beforeEach(async ({page}) => {
+    await page.clock.setFixedTime(new Date("2025-05-20T10:05:00Z"));
+    await page.route("**/api/aircraft*", route => route.fulfill({status:503, body:""}));
+    await page.route("**/api/weather*", route => route.fulfill({status:503, body:""}));
+    await stubMapTiles(page);
   });
-  await page.goto("./");
-  await page.getByRole("button", {name:"Completed flights", exact:true}).click();
-  await page.getByLabel("Callsign", {exact:true}).fill("SIA132");
-  await page.getByLabel("UTC date", {exact:true}).fill(date);
-  await page.getByRole("button", {name:"Find flight", exact:true}).click();
-  const panel = page.getByRole("region", {name:"Flight journey"});
-  await expect(panel.getByText("SIN", {exact:true})).toBeVisible();
-  await expect(panel.getByText("PEN", {exact:true})).toBeVisible();
-  await panel.getByRole("button", {name:"Fit journey"}).click();
-  await expect(panel.getByRole("slider", {name:"Altitude observation"})).toBeVisible();
-  await page.getByRole("button", {name:"Close completed flights"}).click();
-  await expect(panel).toHaveCount(0);
+
+  for (const mobile of [false, true]) {
+    test.describe(mobile ? "phone" : "desktop", () => {
+      test.use({
+        viewport: mobile ? {width:390, height:844} : {width:1440, height:900},
+        hasTouch: mobile, isMobile: mobile, reducedMotion: "reduce",
+      });
+
+      test("browses by UTC date and replays the selected leg", async ({page}, testInfo) => {
+        const date = "2025-05-18";
+        const icao = "76b4ec";
+        const departureStart = 1747527781;
+        const arrivalStart = Date.parse("2025-05-18T23:50:00Z") / 1000;
+        const arrivalEnd = Date.parse("2025-05-19T00:20:00Z") / 1000;
+        const departure: Journey = {...leg, status:"completed", source:"FlyItalyADSB"};
+        const arrival: Journey = {
+          ...departure, id:"overnight-sia132", origin:{
+            icao:"WIII", iata:"CGK", name:"Soekarno–Hatta International Airport", city:"Jakarta", lat:-6.13, lon:106.66,
+          },
+          destination:leg.origin, departureTime:arrivalStart, arrivalTime:arrivalEnd,
+          points:[
+            {time:arrivalStart, lat:-6.13, lon:106.66, altitude_ft:3450, estimated:false},
+            {time:arrivalEnd, lat:1.3644, lon:103.9915, altitude_ft:800, estimated:false},
+          ],
+        };
+        const legs = [
+          {icao, start:arrivalStart, callsign:arrival.callsign, origin:arrival.origin, destination:arrival.destination,
+            direction:"arrival", eventTime:arrivalEnd},
+          {icao, start:departureStart, callsign:departure.callsign, origin:departure.origin, destination:departure.destination,
+            direction:"departure", eventTime:departureStart},
+        ];
+        const journeys = new Map([[String(arrivalStart), arrival], [String(departureStart), departure]]);
+        const requests: Record<string, string>[] = [];
+        await page.route("**/api/journey/completed?*", route => {
+          const query = Object.fromEntries(new URL(route.request().url()).searchParams);
+          requests.push(query);
+          return route.fulfill({json: query.start ? {journey:journeys.get(query.start) ?? null} : {legs}});
+        });
+
+        async function openLeg(row: Locator, start: number, journeyId: string) {
+          const [response] = await Promise.all([
+            page.waitForResponse(response => {
+              const url = new URL(response.url());
+              return url.pathname.endsWith("/api/journey/completed") && url.searchParams.get("start") === String(start);
+            }, {timeout:10_000}),
+            row.click(),
+          ]);
+          expect(response.ok()).toBe(true);
+          expect(await response.json()).toMatchObject({journey:{id:journeyId}});
+        }
+
+        await page.goto("./");
+        await page.getByRole("button", {name:"Completed flights", exact:true}).click();
+        const archive = page.getByRole("region", {name:"Completed flights"});
+        const dateInput = archive.getByLabel("UTC date", {exact:true});
+        await expect(dateInput).toHaveValue("2025-05-19");
+        await expect(dateInput).toHaveAttribute("min", "2025-05-13");
+        await expect(dateInput).toHaveAttribute("max", "2025-05-19");
+        await dateInput.fill(date);
+        await archive.getByRole("button", {name:"Find flights", exact:true}).click();
+        const rows = archive.getByRole("button", {name:/SIA132/});
+        await expect(rows).toHaveText([/19 May, 00:20 UTC/, /18 May, 00:23 UTC/]);
+        const arrivalRow = rows.filter({hasText:"19 May, 00:20 UTC"});
+        const departureRow = rows.filter({hasText:"18 May, 00:23 UTC"});
+        await expect(arrivalRow).toContainText("Arrival");
+        await expect(arrivalRow).toContainText(/CGK.*SIN/);
+        await expect(departureRow).toContainText("Departure");
+        await expect(departureRow).toContainText(/SIN.*PEN/);
+        await expect(archive.getByRole("link", {name:"FlyItalyADSB", exact:true})).toBeVisible();
+        expect(requests).toEqual([{date}]);
+        await expect(page.locator(".cesium-widget canvas")).toBeVisible();
+        await page.screenshot({path:testInfo.outputPath("archive-results.png")});
+
+        await openLeg(arrivalRow, arrivalStart, arrival.id);
+        const replay = archive.getByRole("region", {name:"Flight journey"});
+        const altitude = replay.getByRole("slider", {name:"Altitude observation"});
+        await expect(replay.getByText("CGK", {exact:true})).toBeVisible();
+        await expect(replay.getByText("SIN", {exact:true})).toBeVisible();
+        await replay.getByRole("button", {name:"Fit journey"}).click();
+        await altitude.press("Home");
+        await expect(altitude).toHaveAttribute("aria-valuetext", /07:50:00 SGT.*3,450 ft/);
+        await altitude.press("End");
+        await expect(altitude).toHaveAttribute("aria-valuetext", /08:20:00 SGT.*800 ft/);
+        await page.screenshot({path:testInfo.outputPath("archive-replay.png")});
+        await archive.getByRole("button", {name:"Back to results"}).click();
+        await expect(dateInput).toHaveValue(date);
+        await expect(rows).toHaveCount(2);
+        await expect(replay).toHaveCount(0);
+        expect(requests).toEqual([{date}, {date, icao, start:String(arrivalStart)}]);
+
+        await openLeg(departureRow, departureStart, departure.id);
+        await expect(replay.getByText("SIN", {exact:true})).toBeVisible();
+        await expect(replay.getByText("PEN", {exact:true})).toBeVisible();
+        await altitude.press("Home");
+        await expect(altitude).toHaveAttribute("aria-valuetext", /1,275 ft/);
+        expect(requests).toEqual([
+          {date}, {date, icao, start:String(arrivalStart)}, {date, icao, start:String(departureStart)},
+        ]);
+        await archive.getByRole("button", {name:"Close completed flights"}).click();
+        await expect(archive).toHaveCount(0);
+      });
+    });
+  }
+
+  test("distinguishes partial, empty and unavailable archive days", async ({page}) => {
+    const partial = "Changi departure observations are unavailable for this UTC date.";
+    const unavailable = "Changi archive coverage is unavailable for this UTC date.";
+    const results = {
+      "2025-05-19": {legs:[
+        {icao:"abc123", start:1747612800, callsign:null, origin:null, destination:leg.origin, direction:"arrival", eventTime:null},
+      ], reason:partial, retryable:true},
+      "2025-05-18": {legs:[]},
+      "2025-05-13": {legs:null, reason:unavailable, retryable:true},
+    };
+    await page.route("**/api/journey/completed?*", route => {
+      const date = new URL(route.request().url()).searchParams.get("date") as keyof typeof results;
+      return route.fulfill({json:results[date]});
+    });
+    await page.goto("./");
+    await page.getByRole("button", {name:"Completed flights", exact:true}).click();
+    const archive = page.getByRole("region", {name:"Completed flights"});
+    const dateInput = archive.getByLabel("UTC date", {exact:true});
+    const find = archive.getByRole("button", {name:"Find flights", exact:true});
+    const flight = archive.getByRole("button", {name:/Aircraft ABC123/});
+    await find.click();
+    await expect(archive.getByText(partial)).toBeVisible();
+    await expect(flight).toContainText("Unknown airport");
+    await expect(flight).toContainText("Time unavailable");
+
+    await dateInput.fill("2025-05-18");
+    await find.click();
+    const empty = archive.getByText(/No flights were observed/);
+    await expect(empty).toBeVisible();
+    await expect(flight).toHaveCount(0);
+    await expect(archive.getByText(partial)).toHaveCount(0);
+
+    await dateInput.fill("2025-05-13");
+    await find.click();
+    await expect(archive.getByText(unavailable)).toBeVisible();
+    await expect(empty).toHaveCount(0);
+  });
 });
