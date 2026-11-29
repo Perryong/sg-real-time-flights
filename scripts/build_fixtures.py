@@ -36,8 +36,7 @@ def build_fixture(duration=180,count=16):
         frames.append(frame.model_dump(mode='json'))
     return {'provenance':'Synthetic test scenario; no real flights','epoch':EPOCH,'duration':duration,'interval':5,'frames':frames}
 
-def comparable_fixture(scenario):
-    """Apply wire defaults and ignore sub-millimetre geodesic rounding."""
+def normalize_fixture_for_comparison(scenario):
     frames = []
     for raw_frame in scenario['frames']:
         snapshot = Snapshot.model_validate(raw_frame, strict=True, extra='forbid')
@@ -56,7 +55,7 @@ if __name__ == '__main__':
     path = Path('tests/fixtures/scenarios/changi-demo.json')
     generated = build_fixture()
     if args.check:
-        if comparable_fixture(json.loads(path.read_text())) != comparable_fixture(generated):
+        if normalize_fixture_for_comparison(json.loads(path.read_text())) != normalize_fixture_for_comparison(generated):
             raise SystemExit('Fixture differs from generated observations; inspect before regenerating')
         print('Fixture matches generated observations and metadata')
     else:

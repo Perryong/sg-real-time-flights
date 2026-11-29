@@ -1,4 +1,3 @@
-"""Export only public source needed by a Vercel deployment."""
 from pathlib import Path
 import shutil
 import tempfile

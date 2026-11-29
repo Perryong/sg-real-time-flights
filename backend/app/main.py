@@ -4,14 +4,18 @@ import json
 import time
 from contextlib import asynccontextmanager
 import httpx
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
+from .geocoding import router as geocoding_router
+from .weather import router as weather_router
 from .config import Settings, ROOT
 from .provider import AdsbFiProvider, FlyItalyProvider
+from .completed_journey import CompletedJourneyService, completed_journey_response, usual_journey_response
 from .opensky import OpenSkyGroundProvider
 from .combined import CombinedProvider
 from .service import FeedService
+from .journey import JourneyCache, JourneyService, find_observation, journey_response
 
 def load_airport():
     manifest=ROOT/'data/airport/manifest.json'
@@ -33,6 +37,9 @@ def create_app(settings=None, provider=None, clock=time.time):
                 primary_interval=settings.poll_seconds,ground_reason=settings.opensky_reason,regional=regional)
             feed=FeedService(settings,collector,clock)
             app.state.feed=feed
+            cache=JourneyCache(clock, daily_limit=settings.aeroapi_daily_request_limit)
+            app.state.journey=JourneyService(client,settings.aeroapi_api_key,cache,clock)
+            app.state.completed_journey=CompletedJourneyService(client,settings.flyitaly_api_key,clock)
             task=asyncio.create_task(feed.run())
             try: yield
             finally:
@@ -42,13 +49,26 @@ def create_app(settings=None, provider=None, clock=time.time):
                 if hasattr(collector,'close'):await collector.close()
     app=FastAPI(title='Changi Observatory',lifespan=lifespan)
     app.add_middleware(GZipMiddleware, minimum_size=1000)
-    app.add_middleware(CORSMiddleware,allow_origins=list(settings.origins),allow_methods=['GET'],allow_headers=['*'])
+    app.add_middleware(CORSMiddleware,allow_origins=list(settings.origins),allow_methods=['GET','POST'],allow_headers=['*'])
+    app.include_router(geocoding_router)
+    app.include_router(weather_router)
     @app.get('/api/health')
     def health(): return {'ok':True,'schema_version':1,'version':'0.1.0'}
     @app.get('/api/status')
     async def status(): return app.state.feed.status()
     @app.get('/api/aircraft')
     async def aircraft(): return app.state.feed.snapshot()
+    @app.get('/api/journey')
+    async def journey(request: Request):
+        async def observed(callsign, hex_id, observed_at):
+            return find_observation(app.state.feed.store.snapshot(clock()), callsign, hex_id, observed_at)
+        return await journey_response(request, settings, getattr(app.state, 'journey', None), observed, clock)
+    @app.get('/api/journey/completed')
+    async def completed_journey(request: Request):
+        return await completed_journey_response(request, settings, getattr(app.state, 'completed_journey', None), clock)
+    @app.get('/api/journey/usual')
+    async def usual_journey(request: Request):
+        return await usual_journey_response(request, settings, getattr(app.state, 'completed_journey', None))
     @app.get('/api/airport')
     def airport(): return load_airport()
     @app.get('/api/fixtures/{name}')

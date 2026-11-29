@@ -7,6 +7,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import type { Track } from "../data/types";
+import {reportedAircraftName} from "../data/aircraftModels";
 import RouteDetails from "./RouteDetails";
 import { freshness } from "../data/freshness";
 import { displayPosition } from "../data/display";
@@ -20,7 +21,9 @@ export const formatTime = (t: number | null) =>
         hour12: false,
       }) + " SGT";
 interface Props {
+  children?: React.ReactNode;
   track: Track;
+  isChangi?:boolean;
   now: number;
   follow: boolean;
   followAvailable?: boolean;
@@ -29,9 +32,11 @@ interface Props {
 }
 export default function AircraftDetails({
   track,
+  children,
   now,
   follow,
   followAvailable = true,
+  isChangi = true,
   onFollow,
   onClose,
 }: Props) {
@@ -65,15 +70,16 @@ export default function AircraftDetails({
         <div>
           <h2>{o.callsign ?? o.provider_id}</h2>
           <p>
-            {o.aircraft_type ?? "Unknown type"} <span>·</span>{" "}
+            {reportedAircraftName(o.aircraft_type)} <span>·</span>{" "}
             {o.registration ?? "Unknown registration"}
           </p>
         </div>
       </div>
-      <RouteDetails observation={o} now={now} />
+      {children}
+      <RouteDetails observation={o} now={now} isChangi={isChangi} />
       <div className="aircraft-silhouette" aria-hidden="true">
         <Plane size={116} strokeWidth={0.8} />
-        <span>GENERIC MODEL · ESTIMATED ATTITUDE</span>
+        <span>A320 DISPLAY MODEL · ESTIMATED ATTITUDE</span>
       </div>
       <div className="detail-tags">
         <span className={`badge ${o.mode === "live" ? "" : "amber"}`}>
@@ -130,7 +136,7 @@ export default function AircraftDetails({
         aria-label={follow ? "Stop following" : "Follow aircraft"}
         onClick={onFollow}
         disabled={state === "lost" || !followAvailable}
-        title={!followAvailable ? "Map renderer unavailable" : undefined}
+        title={!followAvailable ? "Follow needs an available map and a fresh airborne position with altitude" : undefined}
       >
         <Crosshair size={16} />
         {follow ? "Stop following" : "Follow aircraft"}

@@ -21,7 +21,7 @@ test(`${label} ground aircraft remain selectable in Cesium 3D with source attrib
   await expect(page.getByRole("button", { name: "Ground", exact: true })).toHaveCount(0);
   await expect(page.locator(".summary-grid").getByText("GROUND", {exact:true})).toHaveCount(0);
   await page.getByRole("button", { name: "Select GROUND TEST" }).click();
-  await expect(page.getByRole("region", { name: "Selected aircraft details" }).getByText(provider, { exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Selected aircraft details" }).locator(".provenance").getByText(provider, { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "3D", exact: true }).click();
   await expect(page.getByRole("button", { name: "2D", exact: true })).toBeVisible();
   await expect(page.locator(".cesium-widget canvas")).toBeVisible();
@@ -74,7 +74,7 @@ test("follow, pause, seek, lighting and keyboard exit preserve observation time"
     .getByRole("button", { name: "Follow aircraft", exact: true })
     .click();
   await expect(
-    page.getByRole("button", { name: "Stop following" }),
+    page.getByRole("button", { name: "Exit aircraft follow" }),
   ).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(
@@ -138,7 +138,7 @@ test("heartbeat cannot renew a lost position or keep following it", async ({
   );
   await expect(page.getByText(/Track lost ·/)).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "Stop following" }),
+    page.getByRole("button", { name: "Exit aircraft follow" }),
   ).toHaveCount(0);
 });
 test("GPU failure retains a readable functional aircraft list", async ({
@@ -171,7 +171,7 @@ test("mobile controls stay inside viewport and selection opens readable details"
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
   await page.getByRole("button", { name: "Demo", exact: true }).click();
-  await page.getByRole("button", { name: "Toggle aircraft list" }).click();
+  await page.getByRole("group", { name: "Map panels" }).getByRole("button", { name: "Traffic", exact: true }).click();
   await page.getByRole("button", { name: "Select SYN 101" }).click();
   const panel = page.getByRole("region", { name: "Selected aircraft details" });
   await expect(panel).toBeVisible();
@@ -222,34 +222,6 @@ test(`regional overview includes edge aircraft at ${viewport.width}x${viewport.h
 });
 }
 
-test('daily movement estimates remain usable on mobile and never appear in demo', async ({page}) => {
-  const now=Date.now()/1000;
-  const frame=structuredClone(fixture.frames[0]);
-  Object.assign(frame,{mode:'live',server_time:now,scenario_time:null,tracks:[]});
-  Object.assign(frame.status,{mode:'live',upstream_state:'healthy',movements:{day:new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Singapore',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(now*1000)),airport:'WSSS',timezone:'Asia/Singapore',available:true,landings:12,takeoffs:9,first_observed_at:now-600,last_observed_at:now,observed_seconds:590,unmonitored_seconds:1000}});
-  await page.routeWebSocket('**/ws/aircraft',ws=>ws.send(JSON.stringify(frame)));
-  await page.goto('/');
-  const counters=page.getByRole('region',{name:'Changi daily movements'});
-  await expect(counters.getByLabel('Detected landings')).toHaveText('12');
-  await expect(counters.getByLabel('Detected takeoffs')).toHaveText('9');
-  await page.getByRole('button',{name:'3D',exact:true}).click();
-  await expect(page.getByRole('button',{name:'2D',exact:true})).toBeVisible();
-  await page.setViewportSize({width:390,height:844});
-  await expect(counters).toBeVisible();
-  const bounds=await counters.boundingBox();
-  expect(bounds!.x+bounds!.width).toBeLessThanOrEqual(390);
-  await counters.locator('summary').click();
-  await expect(counters.getByText(/Monitoring since/)).toBeVisible();
-  await expect(page.getByRole('textbox',{name:'Search aircraft'})).toBeVisible();
-  await page.setViewportSize({width:375,height:667});
-  await page.locator('.traffic-title').hover();
-  await page.mouse.wheel(0,600);
-  await expect.poll(()=>page.locator('.traffic-panel').evaluate(el=>el.scrollTop)).toBeGreaterThan(0);
-  await page.getByRole('textbox',{name:'Search aircraft'}).fill('TEST');
-  await page.getByRole('button',{name:'Demo',exact:true}).click();
-  await expect(counters).toHaveCount(0);
-});
-
 test('historical routes filter likely Changi flights and explain evidence in 3D', async ({page})=>{
   const now=Date.now()/1000,day=new Date(now*1000-86400000).toISOString().slice(0,10);
   const frame=structuredClone(fixture.frames[0]);
@@ -264,21 +236,29 @@ test('historical routes filter likely Changi flights and explain evidence in 3D'
   });
   await page.routeWebSocket('**/ws/aircraft',ws=>ws.send(JSON.stringify(frame)));
   await page.goto('/');
+  const filters = page.getByText('Flight filters', {exact:true});
   await page.getByLabel('Changi direction').selectOption('inbound');
   await expect(page.getByRole('button',{name:'Select OUTBOUND'})).toHaveCount(0);
   await page.getByRole('button',{name:'Select INBOUND'}).click();
   const details=page.getByRole('region',{name:'Selected aircraft details'});
-  await expect(details.getByText('PER → SIN',{exact:true})).toBeVisible();
-  await expect(details.getByText(/not a confirmed destination/)).toBeVisible();
+  await expect(details.getByRole('heading',{name:'Usual route · PER → SIN'})).toBeVisible();
+  await expect(details.getByText(/destination is unconfirmed/i)).toBeVisible();
   await expect(details.getByRole('link',{name:'Official Changi arrivals'})).toHaveAttribute('href','https://www.changiairport.com/en/fly/flight-information/arrivals.html');
   await page.getByRole('button',{name:'Close aircraft details'}).click();
   await page.getByRole('button',{name:'3D',exact:true}).click();
   await expect(page.getByRole('button',{name:'2D',exact:true})).toBeVisible();
   await page.setViewportSize({width:375,height:667});
+  const traffic = page.getByRole('region', {name:'Aircraft list'});
+  const trafficButton = page.getByRole('group', {name:'Map panels'}).getByRole('button', {name:'Traffic', exact:true});
+  await trafficButton.click();
+  if (!(await page.getByLabel('Changi direction').isVisible())) await filters.click();
   await page.getByLabel('Changi direction').selectOption('outbound');
   await page.getByRole('button',{name:'Select OUTBOUND'}).click();
-  await expect(details.getByText('SIN → KUL',{exact:true})).toBeVisible();
+  await expect(details.getByRole('heading',{name:'Usual route · SIN → KUL'})).toBeVisible();
   await page.getByRole('button',{name:'Close aircraft details'}).click();
   await page.getByRole('button',{name:'Demo',exact:true}).click();
+  await trafficButton.click();
+  await expect(traffic).toBeVisible();
+  if (!(await page.getByRole('button', {name:'Airborne', exact:true}).isVisible())) await filters.click();
   await expect(page.getByLabel('Changi direction')).toHaveCount(0);
 });

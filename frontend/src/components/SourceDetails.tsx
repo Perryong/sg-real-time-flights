@@ -4,18 +4,20 @@ import { X, ExternalLink, Layers3 } from "lucide-react";
 import type { Airport, FeedStatus } from "../data/types";
 export default function SourceDetails({
   airport,
+  isChangi = true,
   status,
   transport,
   onClose,
 }: {
   airport: Airport | null;
+  isChangi?:boolean;
   status?: FeedStatus;
   transport: string;
   onClose: () => void;
 }) {
   const ground = status?.sources?.opensky;
   const regional = status?.sources?.flyitalyadsb;
-  const primary = status?.sources?.["adsb.fi"];
+  const primary = status?.sources?.[isChangi?"adsb.fi":"flyitalyadsb"];
   const primarySuccess = primary ? primary.last_success : status?.last_success;
   const primaryRetry = primary ? primary.next_retry : status?.next_retry;
   const box = useRef<HTMLElement>(null);
@@ -83,7 +85,7 @@ export default function SourceDetails({
             </div>
             <div>
               <dt>Upstream</dt>
-              <dd>{primary ? `ADSB.fi · ${primary.state}` : status?.upstream_state ?? "Unknown"}</dd>
+              <dd>{primary ? `${isChangi?"ADSB.fi":"FlyItalyADSB"} · ${primary.state}` : status?.upstream_state ?? "Unknown"}</dd>
             </div>
             <div>
               <dt>Last successful response</dt>
@@ -103,18 +105,16 @@ export default function SourceDetails({
             </div>
           </dl>
           {primary?.error_code && <p>Access notice: {primary.error_code}</p>}
-          <p>
+          <p>{isChangi?<>
             Live observations are provided by ADSB.fi for personal, non-commercial
             use. The ADSB.fi search covers 100 nautical miles (185.2 km) around Changi,
             including Singapore and nearby Malaysian and Indonesian airspace.
             All aircraft with usable reported positions are included, regardless
             of airline or callsign. This is not a complete aircraft census:
             coverage depends on receivers, particularly on the ground.
-            Live failures never enable demo traffic.
+            Live failures never enable demo traffic.</>:<>This regional view uses FlyItalyADSB within 200 km of the selected airport. Receiver coverage varies; missing aircraft are not inferred. Live failures never enable demo traffic.</>}
           </p>
-          <a href="https://adsb.fi/" target="_blank" rel="noreferrer">
-            ADSB.fi <ExternalLink size={12} />
-          </a>
+          {isChangi&&<a href="https://adsb.fi/" target="_blank" rel="noreferrer">ADSB.fi <ExternalLink size={12} /></a>}
         </div>
         <div className="source-card">
           <h3>FlyItalyADSB · Regional supplement</h3>
@@ -124,11 +124,11 @@ export default function SourceDetails({
             <div><dt>Next check</dt><dd>{regional.next_retry == null ? "Not scheduled" : new Date(regional.next_retry * 1000).toISOString()}</dd></div>
             {regional.error_code && <div><dt>Source notice</dt><dd>{regional.error_code}</dd></div>}
           </dl>}
-          <p>When enabled, FlyItalyADSB checks a 500 km radius every 30 seconds.
+          <p>When enabled, FlyItalyADSB checks the selected region every 30 seconds: 500 km around Singapore, or 200 km around London or Tokyo.
             Aircraft appear once using the newest reported position. Ground aircraft
             are included when reported; this is not a complete parking inventory.
-            Historical routes describe a callsign’s usual route in the last seven days, not today’s confirmed itinerary.
-            Likely inbound/outbound labels also require a fresh airborne position and compatible course.
+            The usual route reflects observations for the callsign over the last seven days. Today’s destination is unconfirmed.
+            Changi inbound/outbound labels apply only in the Singapore region and require a fresh airborne position and compatible course.
             Gates, boarding, schedules and exact arrival times are available through the official Changi board links.</p>
           <a href="https://flyitalyadsb.com/" target="_blank" rel="noreferrer">FlyItalyADSB <ExternalLink size={12} /></a>
           <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noreferrer">Data: CC BY-SA 4.0 <ExternalLink size={12} /></a>
@@ -153,7 +153,23 @@ export default function SourceDetails({
           <a href="https://opensky-network.org/" target="_blank" rel="noreferrer">OpenSky Network <ExternalLink size={12} /></a>
         </div>
         <div className="source-card">
+          <h3>Singapore weather</h3>
+          <p>Regional surface winds within 500 km use Open-Meteo weather-model estimates at 10 m height. Arrows point downwind at model samples; they are not measured station readings or aircraft-altitude winds. The displayed wind time is the model valid time. Rain uses the 480 km Meteorological Service Singapore / NEA radar through data.gov.sg, placed approximately using the provider's geographic bounds. Radar coverage does not extend to the full 500 km aircraft radius. Old or expired observations are hidden; missing readings do not mean calm or dry weather. Shared caching and request limits may pause updates.</p>
+          <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Regional wind: Open-Meteo</a>
+          <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">Wind data: CC BY 4.0</a>
+          <a href="https://data.gov.sg/open-data-licence" target="_blank" rel="noreferrer">Singapore Open Data Licence</a>
+          <a href="https://data.gov.sg/datasets/d_418e9ac3414fd927b7405631e0a7bc82/view" target="_blank" rel="noreferrer">MSS rain radar</a>
+        </div>
+        <div className="source-card">
           <h3>Airport & map geometry</h3>
+          <p>Airbus5717 created the A320-200 model. We scaled it to 37.57 m and centered it for the follow camera.</p>
+          <a href="https://sketchfab.com/3d-models/airbus-a320-200-7b8910d3cf824e6399c4ca75a31130ed" target="_blank" rel="noreferrer">Airbus A320-200 · Airbus5717</a>
+          <a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noreferrer">A320-200 license · CC BY-NC 4.0</a>
+          <p>A350 and 777 visuals adapt Widebody Airliner by Polyfork (CC BY 4.0), with approximate proportions and stowed gear. The decorative sky is Kloofendal 48d Partly Cloudy by Greg Zaal and Jarod Guest, Poly Haven (CC0), sourced through 3DStreet. It does not represent live weather.</p>
+          <a href="https://polyfork.dev/asset/widebody-airliner-ae0a5a" target="_blank" rel="noreferrer">Widebody Airliner · Polyfork</a>
+          <a href="https://github.com/Perryong/3dstreet" target="_blank" rel="noreferrer">3DStreet environment reference</a>
+          <p>The follow view can use Sentinel-2 cloudless imagery from 2024 by EOX, containing modified Copernicus Sentinel data, under CC BY-NC-SA 4.0 for this personal, non-commercial tracker. It is a historical backdrop with flat terrain, not a current airport image.</p>
+          <a href="https://maps.eox.at/" target="_blank" rel="noreferrer">EOX Maps <ExternalLink size={12}/></a>
           <p>
             {airport?.edition}. Authoritative CAAS verification remains pending.
             Building masses and height placement are approximations. No runway

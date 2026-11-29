@@ -1,5 +1,6 @@
 """Exercise the real Lua coordination against a disposable local Redis."""
 import asyncio
+from datetime import datetime, timedelta, timezone
 import json
 import shutil
 import socket
@@ -91,6 +92,238 @@ async def test_unavailable_cache_never_falls_back_to_upstream():
     async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
         with pytest.raises(CacheUnavailable):
             await RedisCache(client, 'https://redis.example', 'secret').claim('viewer')
+
+
+@pytest.mark.asyncio
+async def test_journey_budget_and_refresh_claim_are_shared_between_instances(cache_factory, command):
+    from backend.app.cloud_cache import CacheLimited
+    from backend.app.journey import JourneyCache
+
+    redis = cache_factory()
+    first = JourneyCache(redis=redis, api_key='first-key', daily_limit=1)
+    second = JourneyCache(redis=cache_factory(redis.prefix), api_key='first-key', daily_limit=1)
+    other = JourneyCache(redis=cache_factory(redis.prefix), api_key='other-key', daily_limit=1)
+    claims = await asyncio.gather(first.claim('one-flight'), second.claim('one-flight'))
+    assert sorted(claims) == [False, True]
+    assert await other.claim('one-flight')
+    await first.put('one-flight', {'example':'cached'}, 60)
+    assert await second.get('one-flight') == {'example':'cached'}
+    assert await other.get('one-flight') is None
+
+    day = int(command('TIME')[0]) // 86400
+    try:
+        await first.reserve()
+        with pytest.raises(CacheLimited):
+            await second.reserve()
+        await other.reserve()
+    finally:
+        for cache in (first, other):
+            command('DEL', f'{cache.budget_key}:day:{day}', cache.budget_key + ':recent')
+
+
+@pytest.mark.asyncio
+async def test_hosted_completed_journeys_share_results_and_provider_rate_limit(monkeypatch, command):
+    from backend.app.cloud import create_cloud_app
+    from backend.app.config import Settings
+    from backend.tests.test_completed_journey import PATH, flights, leg, trace
+    from backend.tests.test_usual_journey import PATH as USUAL_PATH
+
+    today = datetime.now(timezone.utc).date()
+    day = (today - timedelta(days=2)).isoformat()
+    earlier_day = (today - timedelta(days=3)).isoformat()
+    start = int(datetime.fromisoformat(day + 'T05:00:00+00:00').timestamp())
+    end = start + 3600
+    provider_calls = []
+    key = str(uuid.uuid4())
+    monkeypatch.setenv('CLOUD_CACHE_VERSION', str(uuid.uuid4()))
+    monkeypatch.setenv('KV_REST_API_URL', 'https://redis.example')
+    monkeypatch.setenv('KV_REST_API_TOKEN', 'private-redis-token')
+
+    async def transport(request):
+        if request.url.host == 'redis.example':
+            result = await asyncio.to_thread(command, *json.loads(request.content))
+            return httpx.Response(200, json={'result':result})
+        assert request.url.host == 'api.flyitalyadsb.com' and request.headers['x-api-key'] == key
+        provider_calls.append(request.url.path)
+        if '/history/' in request.url.path:
+            return httpx.Response(200, json=trace(start, [0,1.36,104,0], [3600,21,130,33000]))
+        if request.url.path.endswith('SIA638'):
+            await asyncio.sleep(.15)
+        rows = [leg(day=flight_day, first_seen=start+offset, last_seen=end+offset,
+            **{'from':{'airport':'WSSS', 'iata':'SIN', 'time':start+offset},
+               'to':{'airport':'RJAA', 'time':end+offset}})
+            for flight_day, offset in ((day, 0), (earlier_day, -86400))] if request.url.path.endswith('SIA638') else []
+        payload = flights(*rows)
+        payload['coverage'].update({'from':(today-timedelta(days=7)).isoformat(), 'to':(today-timedelta(days=1)).isoformat()})
+        return httpx.Response(200, json=payload)
+
+    factory = httpx.AsyncClient
+    monkeypatch.setattr('backend.app.cloud.httpx.AsyncClient',
+        lambda **kwargs: factory(transport=httpx.MockTransport(transport), **kwargs))
+    settings = Settings(flyitaly_enabled=True, flyitaly_api_key=key)
+    params = {'callsign':'SIA638', 'date':day}
+
+    async def usual_route():
+        async with factory(transport=httpx.ASGITransport(app=create_cloud_app(settings)), base_url='http://test') as client:
+            return (await client.get(USUAL_PATH, params={'callsign':'SIA638'})).json()
+
+    assert await asyncio.gather(usual_route(), usual_route()) == [
+        {'callsign':'SIA638', 'origin':'SIN', 'destination':'RJAA'}] * 2
+    for _ in range(2):
+        async with factory(transport=httpx.ASGITransport(app=create_cloud_app(settings)), base_url='http://test') as client:
+            response = await client.get(PATH, params=params)
+            assert response.json()['journey']['points'][-1]['altitude_ft'] == 33000
+            assert key not in response.text
+    assert provider_calls == ['/v2/flights/callsign/SIA638', f'/v2/history/76cc7a/{day}']
+    for index in range(5):
+        async with factory(transport=httpx.ASGITransport(app=create_cloud_app(settings)), base_url='http://test') as client:
+            response = await client.get(PATH, params={**params, 'callsign':f'SIA{index}'})
+            result = response.json()
+            assert result['journey'] is None
+            assert result.get('retryable', False) is (index == 4)
+    assert len(provider_calls) == 6
+
+
+@pytest.mark.asyncio
+async def test_hosted_changi_replays_two_legs_after_one_cold_search(monkeypatch, command):
+    from backend.app.cloud import create_cloud_app
+    from backend.app.config import Settings
+    from backend.app.journey import JourneyCache
+    from backend.tests.test_completed_journey import PATH, airport_flights, leg, trace
+
+    today = datetime.now(timezone.utc).date()
+    day = today - timedelta(days=3)
+    next_day = day + timedelta(days=1)
+    midnight = int(datetime.fromisoformat(f'{day}T00:00:00+00:00').timestamp())
+    daytime, overnight = midnight + 43200, midnight + 85800
+    arrival = midnight + 87000
+    other_aircraft = midnight + 7200
+    lists_started, finish_lists = asyncio.Event(), asyncio.Event()
+    overlapping = asyncio.Event()
+    existing_leases = 0
+    provider_calls = []
+    key = uuid.uuid4().hex
+    monkeypatch.setenv('CLOUD_CACHE_VERSION', uuid.uuid4().hex)
+    monkeypatch.setenv('KV_REST_API_URL', 'https://redis.example')
+    monkeypatch.setenv('KV_REST_API_TOKEN', 'private-redis-token')
+
+    async def transport(request):
+        nonlocal existing_leases
+        if request.url.host == 'redis.example':
+            args = json.loads(request.content)
+            result = await asyncio.to_thread(command, *args)
+            if args[0] == 'SET' and 'NX' in args and result is None:
+                existing_leases += 1
+                if existing_leases == 4:
+                    overlapping.set()
+            return httpx.Response(200, json={'result':result})
+        assert request.url.host == 'api.flyitalyadsb.com'
+        provider_calls.append(request.url)
+        if '/history/76cc7a/' in request.url.path:
+            if request.url.path.endswith(str(day)):
+                return httpx.Response(200, json=trace(midnight, [43200, 1, 104, 1200], [85800, 2, 105, 3200]))
+            return httpx.Response(200, json=trace(midnight + 86400, [600, 1, 104, 900]))
+        if '/history/76cc7b/' in request.url.path:
+            return httpx.Response(200, json=trace(other_aircraft, [0, 1, 104, 5000], icao='76cc7b'))
+        if len(provider_calls) == 4:
+            lists_started.set()
+        await finish_lists.wait()
+        query = request.url.params
+        rows = []
+        if query['date'] == str(day) and query['type'] == 'departures':
+            rows = [leg(first_seen=start, last_seen=start+60, icao=icao, **{'from':{'airport':'WSSS', 'time':start}})
+                for start, icao in ((daytime, '76cc7a'), (other_aircraft, '76cc7b'))]
+        if query['date'] == str(next_day) and query['type'] == 'arrivals':
+            rows = [leg(first_seen=overnight, last_seen=arrival, to={'airport':'WSSS','time':arrival})]
+        return httpx.Response(200, json=airport_flights(query['type'], *rows, day=query['date']))
+
+    factory = httpx.AsyncClient
+    monkeypatch.setattr('backend.app.cloud.httpx.AsyncClient',
+        lambda **kwargs: factory(transport=httpx.MockTransport(transport), **kwargs))
+    settings = Settings(flyitaly_enabled=True, flyitaly_api_key=key)
+    params = {'date':str(day)}
+
+    async def fetch(**query):
+        async with factory(transport=httpx.ASGITransport(app=create_cloud_app(settings)), base_url='http://test') as client:
+            response = await client.get(PATH, params={**params, **query})
+        assert response.status_code == 200 and response.headers['cache-control'] == 'no-store'
+        return response.json()
+
+    first_search = asyncio.create_task(fetch())
+    await asyncio.wait_for(lists_started.wait(), 2)
+    overlapping_search = asyncio.create_task(fetch())
+    try:
+        await asyncio.wait_for(overlapping.wait(), 2)
+    finally:
+        finish_lists.set()
+    first, second = await asyncio.gather(first_search, overlapping_search)
+    assert first == second
+    assert [row['start'] for row in first['legs']] == [overnight, daytime, other_aircraft]
+    assert len(provider_calls) == 4
+
+    overnight_replay = await fetch(icao='76cc7a', start=overnight)
+    daytime_replay = await fetch(icao='76cc7a', start=daytime)
+    assert [point['altitude_ft'] for point in overnight_replay['journey']['points']] == [3200, 900]
+    assert [point['altitude_ft'] for point in daytime_replay['journey']['points']] == [1200]
+
+    limited = await fetch(icao='76cc7b', start=other_aircraft)
+    assert limited['retryable'] and 'limit' in limited['reason']
+    assert limited['journey']['points'] == []
+    assert limited['journey']['origin']['icao'] == 'WSSS'
+    assert limited['journey']['departureTime'] == other_aircraft
+    assert len(provider_calls) == 6
+    cache = JourneyCache(api_key=key, provider='flyitalyadsb')
+    command('DEL', cache.budget_key + ':recent')
+    retried = await fetch(icao='76cc7b', start=other_aircraft)
+    assert [point['altitude_ft'] for point in retried['journey']['points']] == [5000]
+    assert len(provider_calls) == 7
+
+
+@pytest.mark.asyncio
+async def test_hosted_journey_uses_published_feed_and_refreshes_across_instances(monkeypatch, command):
+    from backend.app.cloud import create_cloud_app
+    from backend.app.config import Settings
+    from backend.app.journey import JourneyCache
+    from backend.tests.test_journey import flight, iso, point
+
+    now = int(time.time())
+    version = uuid.uuid4().hex
+    monkeypatch.setenv('CLOUD_CACHE_VERSION', version)
+    monkeypatch.setenv('KV_REST_API_URL', 'https://redis.example')
+    monkeypatch.setenv('KV_REST_API_TOKEN', 'private-redis-token')
+    mocked_aero = []
+
+    async def transport(request):
+        if request.url.host == 'redis.example':
+            result = await asyncio.to_thread(command, *json.loads(request.content))
+            return httpx.Response(200, json={'result':result})
+        if request.url.host == 'opendata.adsb.fi':
+            return httpx.Response(200, json={'now':now*1000, 'ac':[{'hex':'aa1234', 'flight':'QTR8176',
+                'lat':1.35, 'lon':103.9, 'seen_pos':0, 'alt_baro':36000}]})
+        assert request.url.host == 'aeroapi.flightaware.com'
+        assert request.headers['x-apikey'] == 'private-test-key'
+        mocked_aero.append(request.url.path)
+        data = {'positions':[point(now, 1.35, 103.9, 360)]} if request.url.path.endswith('/track') else {
+            'flights':[flight(actual_off=iso(now-36000), estimated_on=iso(now+7200))]}
+        return httpx.Response(200, json=data)
+
+    client_type = httpx.AsyncClient
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kwargs: client_type(transport=httpx.MockTransport(transport), **kwargs))
+    settings = Settings(live_enabled=True, aeroapi_enabled=True, aeroapi_api_key='private-test-key')
+    async with client_type(transport=httpx.ASGITransport(app=create_cloud_app(settings)), base_url='http://test') as client:
+        tracks = (await client.get('/api/aircraft')).json()['tracks']
+        assert tracks[0]['latest']['position_time'] == now
+        params = {'callsign':'QTR8176', 'hex':'aa1234', 'observed_at':now}
+        result = (await client.get('/api/journey', params=params)).json()['journey']
+        assert result['points'][0]['altitude_ft'] == 36000
+        assert len(mocked_aero) == 2
+
+    command('DEL', f'changi:cloud:{version}:snapshot')
+    async with client_type(transport=httpx.ASGITransport(app=create_cloud_app(settings)), base_url='http://test') as client:
+        same = (await client.get('/api/journey', params={**params, 'id':result['id']})).json()['journey']
+        assert same == result and len(mocked_aero) == 2
+    budget = JourneyCache(api_key=settings.aeroapi_api_key).budget_key
+    command('DEL', budget + ':recent', f'{budget}:day:{now // 86400}')
 
 @pytest.mark.asyncio
 async def test_shared_snapshots_preserve_backoff_history_and_original_timestamps(cache_factory, command):

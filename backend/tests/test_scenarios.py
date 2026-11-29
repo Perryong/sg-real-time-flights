@@ -1,5 +1,5 @@
 from copy import deepcopy
-from scripts.build_fixtures import build_fixture, comparable_fixture
+from scripts.build_fixtures import build_fixture, normalize_fixture_for_comparison
 
 def test_fixture_namespace_original_time_and_no_future_leakage():
     f=build_fixture(duration=20,count=4)
@@ -15,16 +15,16 @@ def test_fixture_namespace_original_time_and_no_future_leakage():
 
 def test_fixture_check_accepts_legacy_defaults_but_detects_position_and_time_drift():
     original = build_fixture(duration=0, count=1)
-    expected = comparable_fixture(original)
+    expected = normalize_fixture_for_comparison(original)
     saved = deepcopy(original)
     latest = saved['frames'][0]['tracks'][0]['latest']
     del latest['route']
     del saved['frames'][0]['status']['collection_mode']
     latest['lat'] += 1e-14
-    assert comparable_fixture(saved) == expected
+    assert normalize_fixture_for_comparison(saved) == expected
 
     latest['position_time'] -= 1
-    assert comparable_fixture(saved) != expected
+    assert normalize_fixture_for_comparison(saved) != expected
     latest['position_time'] += 1
     latest['lat'] += 1e-6
-    assert comparable_fixture(saved) != expected
+    assert normalize_fixture_for_comparison(saved) != expected

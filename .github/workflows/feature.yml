@@ -42,7 +42,7 @@ jobs:
             --arg repo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --arg base "$GITHUB_REF_NAME" \
             --rawfile playbook .pstack-upstream/pstack/skills/poteto-mode/playbooks/feature.md \
             --rawfile verify .cursor/skills/verify-changi/SKILL.md \
-            '{prompt: {text: ("Implement the feature on a separate branch. Finish at one reviewable PR; leave merging and deployment to the maintainer. Use the supplied pstack Feature playbook and the repository verification skill. Include rerun commands, evidence and any blocked checks in the PR.\n\nFeature\n" + $feature + "\n\nAcceptance\n" + $acceptance + "\n\npstack Feature playbook\n" + $playbook + "\n\nProject verification\n" + $verify)}, repos: [{url: $repo, startingRef: $base}], workOnCurrentBranch: false, autoCreatePR: true}' > "$RUNNER_TEMP/request.json"
+            '{prompt: {text: ("Implement the feature on a separate branch. Finish at one reviewable PR; leave merging and deployment to the maintainer. Use the supplied pstack Feature playbook, its referenced skills from the installed pstack plugin, and the repository verification skill. Include rerun commands, evidence and any blocked checks in the PR.\n\nFeature\n" + $feature + "\n\nAcceptance\n" + $acceptance + "\n\npstack Feature playbook\n" + $playbook + "\n\nProject verification\n" + $verify)}, repos: [{url: $repo, startingRef: $base}], workOnCurrentBranch: false, autoCreatePR: true}' > "$RUNNER_TEMP/request.json"
       - name: Downloadable preview
         if: ${{ !inputs.launch }}
         uses: actions/upload-artifact@v4
@@ -58,4 +58,4 @@ jobs:
           curl --silent --show-error --fail-with-body --max-time 60 \
             --user "$CURSOR_API_KEY:" --json @"$RUNNER_TEMP/request.json" \
             https://api.cursor.com/v1/agents --output "$RUNNER_TEMP/agent.json"
-          jq -er '(.agent.id // .id) | "Cursor agent: " + .' "$RUNNER_TEMP/agent.json" >> "$GITHUB_STEP_SUMMARY"
+          jq -er '(.agent.id // .id) | select(type == "string" and length > 0) | "Cursor agent: " + .' "$RUNNER_TEMP/agent.json" >> "$GITHUB_STEP_SUMMARY"

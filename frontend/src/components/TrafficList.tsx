@@ -8,16 +8,17 @@ import {
   Search,
 } from "lucide-react";
 import type { Track, Mode, FeedStatus } from "../data/types";
-import MovementSummary from "./MovementSummary";
 import ProviderCredits from "./ProviderCredits";
 import {useState} from "react";
 import {changiIntent,intentLabel,routeFor} from "../data/routes";
 import {OfficialBoards} from "./RouteDetails";
 import { freshness } from "../data/freshness";
 interface Props {
-  onDemand?: boolean;
-  movements?: FeedStatus["movements"];
-  connected?: boolean;
+  compact?: boolean;
+  hidden?: boolean;
+  regionName?:string;
+  isChangi?:boolean;
+  radius?:number;
   sources?: FeedStatus["sources"];
   tracks: Track[];
   selected: string | null;
@@ -33,28 +34,16 @@ interface Props {
 }
 export default function TrafficList(p: Props) {
   const [direction,setDirection]=useState("all");
+  if (p.hidden) return null;
   const filtered = p.tracks.filter(
     (t) =>
-      (p.mode !== "live" || direction === "all" || changiIntent(t.latest,p.now) === direction) &&
+      (p.isChangi===false || p.mode !== "live" || direction === "all" || changiIntent(t.latest,p.now) === direction) &&
       (p.filter === "all" || (p.filter === "airborne" && t.latest.ground === false)) &&
       `${t.latest.callsign ?? ""} ${t.latest.provider_id} ${t.latest.registration ?? ""}`
         .toLowerCase()
         .includes(p.query.toLowerCase()),
   );
-  return (
-    <section className="traffic-panel panel" aria-label="Aircraft list">
-      <div className="traffic-title">
-        <div>
-          <span className="eyebrow">SINGAPORE AIRSPACE</span>
-          <h1>
-            Changi Observatory<span>↗</span>
-          </h1>
-        </div>
-        <span className="airport-code">SIN</span>
-      </div>
-      <div className="region-line">
-        <span className="tiny-dot" /> WSSS · Singapore Changi International
-      </div>
+  const summary = (
       <div className="summary-grid">
         <div>
           <strong>{p.tracks.length.toString().padStart(2, "0")}</strong>
@@ -70,39 +59,63 @@ export default function TrafficList(p: Props) {
           <span>AIRBORNE</span>
         </div>
       </div>
-      {p.mode === "live" && <MovementSummary onDemand={p.onDemand} counts={p.movements} now={p.now} connected={!!p.connected} />}
-      <label className="panel-search">
-        <Search size={15} />
-        <input
-          value={p.query}
-          onChange={(e) => p.setQuery(e.target.value)}
-          placeholder="Find callsign or aircraft…"
-          aria-label="Search aircraft"
-        />
-        <kbd>/</kbd>
-      </label>
-      <div className="tabs" aria-label="Traffic filter">
-        {["all", "airborne"].map((f) => (
-          <button
-            key={f}
-            className={p.filter === f ? "active" : ""}
-            onClick={() => p.setFilter(f)}
-          >
-            {f === "all" ? "All aircraft" : f[0].toUpperCase() + f.slice(1)}
-          </button>
-        ))}
+  );
+  return (
+    <section className="traffic-panel panel" aria-label="Aircraft list">
+      <div className="traffic-title">
+        <div>
+          <span className="eyebrow">{(p.regionName??"Singapore").toUpperCase()} AIRSPACE</span>
+          <h1>
+            {p.isChangi===false?p.regionName+" airspace":"Changi Observatory"}<span>↗</span>
+          </h1>
+        </div>
+        <span className="airport-code">{p.isChangi===false?"LIVE":"SIN"}</span>
       </div>
-      {p.mode === "live" && <div className="direction-controls">
-        <label>Changi direction
-          <select aria-label="Changi direction" value={direction} onChange={e=>setDirection(e.target.value)}>
-            <option value="all">All directions</option>
-            <option value="inbound">Inbound to SIN (likely)</option>
-            <option value="outbound">Outbound from SIN (likely)</option>
-            <option value="unknown">Unknown / other</option>
-          </select>
+      <div className="region-line">
+        <span className="tiny-dot" /> {p.isChangi===false?"Regional coverage · not worldwide":"WSSS · Singapore Changi International"}
+      </div>
+      {!p.compact && summary}
+      <div className="traffic-tools">
+        <label className="panel-search">
+          <Search size={15} />
+          <input
+            value={p.query}
+            onChange={(e) => p.setQuery(e.target.value)}
+            placeholder={p.compact ? "Find aircraft" : "Find callsign or aircraft…"}
+            aria-label="Search aircraft"
+          />
+          <kbd>/</kbd>
         </label>
-        <OfficialBoards />
-      </div>}
+        <details className="flight-filters" open={!p.compact}>
+          <summary>Flight filters</summary>
+          <div className="flight-filter-options">
+            {p.compact && summary}
+            <div className="tabs" aria-label="Traffic filter">
+              {[["all", "All aircraft"], ["airborne", "Airborne"]].map(([filter, label]) => (
+                <button
+                  key={filter}
+                  className={p.filter === filter ? "active" : ""}
+                  aria-pressed={p.filter === filter}
+                  onClick={() => p.setFilter(filter)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {p.mode === "live" && p.isChangi !== false && <div className="direction-controls">
+              <label>Changi direction
+                <select aria-label="Changi direction" value={direction} onChange={e => setDirection(e.target.value)}>
+                  <option value="all">All directions</option>
+                  <option value="inbound">Inbound to SIN (likely)</option>
+                  <option value="outbound">Outbound from SIN (likely)</option>
+                  <option value="unknown">Unknown / other</option>
+                </select>
+              </label>
+              <OfficialBoards />
+            </div>}
+          </div>
+        </details>
+      </div>
       <div className="list-caption">
         <span>{filtered.length} AIRCRAFT</span>
         <span>ALTITUDE / SPEED</span>
@@ -111,7 +124,7 @@ export default function TrafficList(p: Props) {
         {filtered.map((t) => {
           const o = t.latest,
             state = freshness(o.position_time, p.now),
-            route = routeFor(o,p.now), intent=changiIntent(o,p.now);
+            route = routeFor(o,p.now), intent=p.isChangi===false?"unknown":changiIntent(o,p.now);
           return (
             <button
               className={`flight-row ${p.selected === t.id ? "selected" : ""}`}
@@ -128,7 +141,7 @@ export default function TrafficList(p: Props) {
               <span className="flight-identity">
                 <strong>{o.callsign ?? o.provider_id}</strong>
                 {p.mode === "live" && <small className={`route-intent ${intent}`}>{intentLabel[intent]}</small>}
-                {p.mode === "live" && route && <small>Usual {route.origin_iata??route.origin} → {route.destination_iata??route.destination}</small>}
+                {p.mode === "live" && route && <small>Usual route · {route.origin_iata??route.origin} → {route.destination_iata??route.destination}</small>}
                 <small>
                   {o.aircraft_type ?? "Unknown type"} <i>·</i>{" "}
                   {state === "fresh"
@@ -195,7 +208,7 @@ export default function TrafficList(p: Props) {
             {p.unavailable ? " · unavailable" : " · observations"}
           </span>
         ) : "Synthetic scenario · not real flights"}
-        <span>{COVERAGE_RADIUS_KM} km</span>
+        <span>{p.radius??COVERAGE_RADIUS_KM} km</span>
       </div>
     </section>
   );

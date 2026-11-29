@@ -1,8 +1,9 @@
 import { COVERAGE_RADIUS_KM } from "./data/coverage";
-import { airportUrl, assetUrl, liveAvailable } from "./data/hosting";
-import { useEffect, useMemo, useRef, useState, lazy, Suspense } from "react";
+import { airportUrl, assetUrl, liveAvailable, httpFeedUrl } from "./data/hosting";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, lazy, Suspense } from "react";
 import {
   Radar,
+  MapPin,
   Map,
   Plane,
   Layers3,
@@ -20,6 +21,7 @@ import {
   Radio,
   Play,
   Pause,
+  History,
   RotateCcw,
   ArrowUpRight,
   PanelLeftClose,
@@ -28,28 +30,81 @@ import {
 } from "lucide-react";
 import type { CameraAction } from "./scene/MapScene";
 const MapScene = lazy(() => import("./scene/MapScene"));
+import FollowPanel,{type FollowStyle} from "./components/FollowPanel";
+import {angleBetween,followSample,defaultFollowCamera,followElevationLimits} from "./data/follow";
+import {regions,type RegionId} from "./data/regions";
+import ObserverPanel, {type SkyAim} from "./components/ObserverPanel";
+import {isSingaporePin,relativeAircraft,type ObserverPin} from "./data/observer";
 import TrafficList from "./components/TrafficList";
 import ProviderCredits from "./components/ProviderCredits";
 import AircraftDetails, { formatTime } from "./components/AircraftDetails";
 import SourceDetails from "./components/SourceDetails";
+import { JourneyPanel } from "./journey/JourneyPanel";
+import { CompletedFlightsPanel } from "./journey/CompletedFlightsPanel";
+import { useCompletedJourney, useJourney, useUsualRoute } from "./hooks/useJourney";
 import { useTraffic } from "./hooks/useTraffic";
 import { freshness, effectiveUpstreamState } from "./data/freshness";
 import type { Airport, Mode, Track } from "./data/types";
 
+import WeatherControls from './components/WeatherControls';
+import {useWeatherLayer,useWeatherPreferences} from './hooks/useWeather';
+import {weatherCurrent} from './data/weather';
+import {useRadarPlayback} from './hooks/useRadarPlayback';
+import RadarReplayControls from './components/RadarReplayControls';
+
+type CompactPanel = "traffic" | "weather" | "collapsed";
+const compactPanels = window.matchMedia("(max-width: 900px), (max-height: 500px)");
+function subscribeToCompactPanels(onChange: () => void) {
+  compactPanels.addEventListener("change", onChange);
+  return () => compactPanels.removeEventListener("change", onChange);
+}
+const getCompactPanels = () => compactPanels.matches;
+
 export default function App() {
-  const feed = useTraffic();
+  const [region,setRegion]=useState<RegionId>("singapore");
+  const feed = useTraffic(region);
+  const [weather,setWeather]=useWeatherPreferences();
+  const weatherUnavailable=feed.mode!=='live'?'Weather is available in Live mode.':region!=='singapore'?'Weather covers Singapore only.':!liveAvailable?'Connect a live backend for weather.':null;
+  const wind=useWeatherLayer('wind_regional',weather.wind&&!weatherUnavailable);
+  const radar=useWeatherLayer('radar_wide',weather.radar&&!weatherUnavailable);
+  const weatherNow=Date.now()/1000;
+  const regionalWind=wind.phase==='ready'&&wind.data.layer==='wind_regional'&&weatherCurrent(wind.data,weatherNow)?wind.data:null;
+  const liveRadarFrame=radar.phase==='ready'&&radar.data.layer==='radar_wide'&&weatherCurrent(radar.data,weatherNow)?radar.data.radar:null;
+  const playback=useRadarPlayback(weather.radar&&!weatherUnavailable,liveRadarFrame,weatherNow);
+  const activeRegion=regions[feed.mode==='live'?region:'singapore'];
+  const compact = useSyncExternalStore(subscribeToCompactPanels, getCompactPanels);
+  const [activePanel, setActivePanel] = useState<CompactPanel>(() => compact ? (liveAvailable ? "weather" : "collapsed") : "traffic");
+  const [wideSidebar, setWideSidebar] = useState(true);
+  const sidebar = compact ? activePanel === "traffic" : wideSidebar;
+  const setSidebar = (open: boolean) => {
+    if (compact) setActivePanel(open ? "traffic" : "collapsed");
+    else {
+      setWideSidebar(open);
+      setActivePanel(panel => open ? "traffic" : panel === "traffic" ? "weather" : panel);
+    }
+  };
+  const trafficTab = useRef<HTMLButtonElement>(null);
+  const weatherTab = useRef<HTMLButtonElement>(null);
+  const compactTrigger = useRef<HTMLButtonElement>(null);
+  const closeCompactPanel = () => {
+    setActivePanel("collapsed");
+    const tab = activePanel === "weather" ? weatherTab.current : trafficTab.current;
+    (compactTrigger.current?.isConnected ? compactTrigger.current : tab)?.focus();
+    compactTrigger.current = null;
+  };
+  const [followCamera,setFollowCamera]=useState({...defaultFollowCamera});
+  const [followStyle,setFollowStyle]=useState<FollowStyle>("satellite");
   const [airport, setAirport] = useState<Airport | null>(null),
     [selected, setSelected] = useState<string | null>(null),
     [follow, setFollow] = useState(false),
     [query, setQuery] = useState(""),
     [filter, setFilter] = useState("all"),
     [night, setNight] = useState(true),
-    [view, setView] = useState<"overhead" | "3d">("overhead"),
+    [view, setView] = useState<"overhead" | "3d" | "sky">("overhead"),
     [trails, setTrails] = useState(true),
     [geometry, setGeometry] = useState(true),
     [layers, setLayers] = useState(false),
     [sources, setSources] = useState(false),
-    [sidebar, setSidebar] = useState(() => window.innerWidth >= 800),
     [mapReady, setMapReady] = useState(false),
     [mapError, setMapError] = useState<string | null>(null),
     [inView, setInView] = useState(0),
@@ -57,6 +112,13 @@ export default function App() {
       kind: "overview",
       nonce: 0,
     });
+  const [observer,setObserver]=useState<ObserverPin|null>(null);
+  const [observerOpen,setObserverOpen]=useState(false),[placing,setPlacing]=useState(false);
+  const [skyAim,setSkyAim]=useState<SkyAim>({heading:0,pitch:15});
+  const placePin=(pin:ObserverPin)=>{
+    if(!isSingaporePin(pin)){setMapError('Choose a point within the Singapore map area.');return}
+    setObserver(pin);setPlacing(false);setObserverOpen(true);setSidebar(true);setFollow(false);setMapError(null);
+  };
   const previousSelection = useRef<Track | null>(null);
   useEffect(() => {
     const c = new AbortController();
@@ -84,6 +146,45 @@ export default function App() {
   );
   const chosen = tracks.find((t) => t.id === selected);
   if (chosen) previousSelection.current = chosen;
+  const journeyTrack = selected && previousSelection.current?.id === selected ? previousSelection.current : null;
+  const history = useJourney(journeyTrack, region === "singapore", feed.getNow, !!chosen);
+  const completed = useCompletedJourney();
+  const completedOpen = completed.state !== null;
+  const usualRoute = useUsualRoute(completedOpen ? undefined : chosen?.latest, history.journey, history.loading, feed.now);
+  const completedVisible = completedOpen && (!compact || activePanel === "collapsed");
+  const completedReplay = completed.state?.phase === "results" ? completed.state.replay : null;
+  const completedSelection = completedReplay?.phase === "ready" ? completedReplay : null;
+  const archivedJourney = completedSelection?.journey;
+  const completedTrigger = useRef<HTMLButtonElement>(null);
+  const [fitRequest, setFitRequest] = useState({ id: "", nonce: 0 });
+  const journey = completedOpen ? archivedJourney : history.journey;
+  const journeyTime = completedOpen ? completedSelection?.point?.time ?? null : history.selectedTime;
+  const journeyLocateRequest = completedOpen ? completedSelection?.point?.request : history.locateRequest;
+  const fitJourney = () => {
+    if (journey) setFitRequest(previous => ({ id: journey.id, nonce: previous.nonce + 1 }));
+  };
+  useEffect(() => {
+    if (archivedJourney?.points.length) setFitRequest(previous => ({ id: archivedJourney.id, nonce: previous.nonce + 1 }));
+  }, [archivedJourney]);
+  const journeyPanel = journey && <JourneyPanel journey={journey} loading={!completedOpen && history.loading}
+    usualRoute={usualRoute}
+    message={completedOpen ? completedSelection?.message : history.message} selectedTime={journeyTime}
+    onSelectTime={completedOpen ? completed.selectTime : history.selectTime} onFit={fitJourney}/>;
+  const closeCompleted = () => {
+    completed.close();
+    completedTrigger.current?.focus();
+  };
+  const openCompleted = () => {
+    setSelected(null);
+    setFollow(false);
+    setPlacing(false);
+    setLayers(false);
+    setObserverOpen(false);
+    setView("overhead");
+    setRegion("singapore");
+    if (compact) setActivePanel("collapsed");
+    completed.open();
+  };
   const lost = !!selected && !chosen;
   useEffect(() => {
     if (lost) setFollow(false);
@@ -91,37 +192,61 @@ export default function App() {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (completedVisible && !sources && !layers) closeCompleted();
+        if (compact && activePanel !== "collapsed" && !placing && !follow && !sources && !layers) closeCompactPanel();
+        setPlacing(false);
         setFollow(false);
         setSources(false);
         setLayers(false);
       }
-      if (e.key === "/" && !(e.target instanceof HTMLInputElement)) {
+      if (e.key === "/" && !follow && !sources && e.target instanceof Element && !e.target.closest("input, select, dialog[open]")) {
         e.preventDefault();
-        document
-          .querySelector<HTMLInputElement>(
-            'input[aria-label="Search aircraft"]',
-          )
-          ?.focus();
+        compactTrigger.current = null;
+        setActivePanel("traffic");
+        if (!compact) setWideSidebar(true);
+        setObserverOpen(false);
+        setLayers(false);
+        requestAnimationFrame(() => document.querySelector<HTMLInputElement>('input[aria-label="Search aircraft"]')?.focus());
       }
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, []);
+  }, [compact, activePanel, placing, follow, sources, layers, completedVisible]);
   const choose = (id: string) => {
+    completed.close();
     setSelected(id);
     setFollow(false);
+    if(view==='sky')setView('overhead');
+    if (compact && activePanel !== "collapsed" && !(sidebar && observerOpen)) closeCompactPanel();
+  };
+  const chooseFromTraffic = (id: string) => {
+    choose(id);
+    setPlacing(false);
+    if (compact) setLayers(false);
+    setAction((previous) => ({ kind: "locate", id, nonce: previous.nonce + 1 }));
   };
   const switchMode = (mode: Mode) => {
+    completed.close();
     setSelected(null);
     previousSelection.current = null;
     setFollow(false);
+    if(mode!=="live")setRegion("singapore");
     feed.setMode(mode);
   };
-  const camera = (kind: CameraAction["kind"], id?: string) => {
+  const camera = (kind: Exclude<CameraAction["kind"], "locate">, id?: string) => {
     setFollow(false);
-    if (kind === "overview") setView("overhead");
-    if (kind === "runway") setView("3d");
-    setAction({ kind, id, nonce: Date.now() });
+    if (kind === "overview" || kind === "place" || kind === "pin") setView("overhead");
+    if (kind === "runway") {completed.close();setRegion("singapore");setSelected(null);setView("3d");}
+    setAction((previous) => ({ kind, id, nonce: previous.nonce + 1 }));
+  };
+  const adjustFollowOrbit = (orbitDelta: number, elevationDelta: number) => {
+    setFollowCamera(camera => {
+      const orbit = orbitDelta ? angleBetween(0, camera.orbit + orbitDelta) : camera.orbit;
+      const { min, max } = followElevationLimits;
+      const elevation = Math.max(min, Math.min(max, camera.elevation + elevationDelta));
+      return orbit === camera.orbit && elevation === camera.elevation
+        ? camera : { ...camera, orbit, elevation };
+    });
   };
   const reported = feed.snapshot?.status;
   const upstream = reported && feed.mode==='live'
@@ -131,9 +256,12 @@ export default function App() {
     upstream?.newest_position_time != null
       ? Math.max(0, Math.floor(feed.now - upstream.newest_position_time))
       : null;
+  const replay = <RadarReplayControls playback={playback} windValidAt={regionalWind?.observed_at??null}/>;
+  const inlineReplay = compact && !follow;
+  const showPastRain = activePanel !== "weather" && playback.showHistoryBanner;
   return (
     <div
-      className={`app ${night ? "night" : "day"} ${sidebar ? "sidebar-open" : "sidebar-closed"}`}
+      className={`app ${night ? "night" : "day"} ${sidebar ? "sidebar-open" : "sidebar-closed"} ${compact ? "map-compact" : ""} ${follow?"following":""}`}
     >
       <header className="topbar">
         <a className="brand" href={assetUrl("")} aria-label="Changi Observatory home">
@@ -148,8 +276,7 @@ export default function App() {
         <div className="header-divider" />
         <div className="workspace-title">
           <Globe2 size={16} />
-          <span>Singapore airspace</span>
-          <ChevronDown size={13} />
+          <label className="region-picker"><span className="sr-only">Airspace region</span><select aria-label="Airspace region" value={region} disabled={feed.mode!=='live'||!httpFeedUrl||follow} onChange={e=>{completed.close();setSelected(null);setFollow(false);setPlacing(false);setObserverOpen(false);setView("overhead");setRegion(e.target.value as RegionId)}}>{Object.entries(regions).map(([key,r])=><option key={key} value={key}>{r.name} airspace</option>)}</select></label>
         </div>
         <div className="header-right">
           <span
@@ -180,6 +307,24 @@ export default function App() {
       <main className="workspace">
         <Suspense fallback={null}>
           <MapScene
+            journey={!follow && view !== "sky" ? journey : null}
+            journeySelectedTime={journeyTime}
+            journeyLocateRequest={journeyLocateRequest}
+            journeyFitRequest={fitRequest.id === journey?.id ? fitRequest.nonce : undefined}
+            windPoints={regionalWind?.points??null}
+            radarFrame={playback.frame}
+            radarOpacity={weather.opacity}
+            onRadarError={playback.onError}
+            onRadarReady={playback.onReady}
+            region={activeRegion}
+            followCamera={followCamera}
+            onFollowOrbit={adjustFollowOrbit}
+            followStyle={followStyle}
+            onSatelliteUnavailable={()=>setFollowStyle("day")}
+            observer={observer}
+            placing={placing}
+            skyAim={skyAim}
+            onPin={placePin}
             airport={airport}
             tracks={tracks}
             selected={selected}
@@ -201,15 +346,39 @@ export default function App() {
           />
         </Suspense>
         <div className="map-shade" />
+        {!inlineReplay && replay}
+        {!follow&&<select className="mobile-region-picker" aria-label="Map region" value={region} disabled={feed.mode!=='live'||!httpFeedUrl} onChange={e=>{completed.close();setSelected(null);setFollow(false);setObserverOpen(false);setPlacing(false);setView('overhead');setRegion(e.target.value as RegionId)}}>{Object.entries(regions).map(([key,r])=><option key={key} value={key}>{r.name}</option>)}</select>}
         <nav className="rail" aria-label="Primary navigation">
           <button
-            className={`rail-button ${sidebar ? "active" : ""}`}
+            className={`rail-button ${sidebar && !observerOpen ? "active" : ""}`}
             aria-label="Toggle aircraft list"
-            onClick={() => setSidebar(!sidebar)}
+            onClick={(event) => {
+              if (compact && sidebar && !observerOpen) closeCompactPanel();
+              else {
+                if (compact) compactTrigger.current = event.currentTarget;
+                setSidebar(observerOpen || !sidebar);
+              }
+              setObserverOpen(false);
+            }}
           >
             <Plane size={21} />
             <span>Traffic</span>
           </button>
+          {liveAvailable && <button
+            type="button"
+            ref={completedTrigger}
+            className={`rail-button ${completedVisible ? "active" : ""}`}
+            aria-expanded={completedVisible}
+            aria-controls={completedOpen ? "completed-flights" : undefined}
+            onClick={() => {
+              if (completedVisible) closeCompleted();
+              else if (completedOpen) setActivePanel("collapsed");
+              else openCompleted();
+            }}
+          >
+            <History size={20} aria-hidden="true" />
+            <span>Completed<br /> flights</span>
+          </button>}
           <button
             className="rail-button"
             aria-label="Changi airport overview"
@@ -229,6 +398,7 @@ export default function App() {
             <Layers3 size={20} />
             <span>Layers</span>
           </button>
+          <button className={`rail-button ${sidebar && observerOpen?'active':''}`} aria-label="My location" onClick={event=>{completed.close();if(compact)compactTrigger.current=event.currentTarget;setRegion("singapore");setSelected(null);setFollow(false);setObserverOpen(true);setSidebar(true)}}><MapPin size={20}/><span>My spot</span></button>
           <div className="rail-bottom">
             <button
               className="rail-button"
@@ -241,45 +411,111 @@ export default function App() {
             <span className="rail-coordinate">1.36° N</span>
           </div>
         </nav>
-        <div className="left-panel-wrap">
-          {sidebar && (
+        <div
+          className="map-panel-drawer"
+          data-panel={activePanel}
+          onFocusCapture={event => {
+            if (!compact && !follow) {
+              setActivePanel(event.target.closest(".weather-controls") ? "weather" : "traffic");
+            }
+          }}
+        >
+          {compact && !follow && (
+            <div className="map-panel-switcher" role="group" aria-label="Map panels">
+              <button
+                ref={trafficTab}
+                type="button"
+                aria-controls="traffic-map-panel"
+                aria-pressed={sidebar && !observerOpen}
+                onClick={(event) => {
+                  compactTrigger.current = event.currentTarget;
+                  setObserverOpen(false);
+                  setLayers(false);
+                  setActivePanel("traffic");
+                }}
+              >
+                Traffic
+              </button>
+              <button
+                ref={weatherTab}
+                type="button"
+                aria-label="Weather"
+                aria-controls="weather-map-panel"
+                aria-pressed={activePanel === "weather"}
+                aria-describedby={showPastRain ? "past-rain-status" : undefined}
+                onClick={(event) => {
+                  compactTrigger.current = event.currentTarget;
+                  setLayers(false);
+                  setActivePanel("weather");
+                }}
+              >
+                Weather
+                {showPastRain && <span id="past-rain-status" className="weather-panel-status">Past rain</span>}
+              </button>
+              {activePanel !== "collapsed" && (
+                <button type="button" className="collapse-drawer" aria-label="Collapse panels" onClick={closeCompactPanel}>
+                  <ChevronDown size={20} />
+                </button>
+              )}
+            </div>
+          )}
+          <div id="traffic-map-panel" className="left-panel-wrap">
+            {sidebar && observerOpen && <ObserverPanel pin={observer} placing={placing} sky={view==='sky'} aim={skyAim} tracks={tracks} now={feed.now} mode={feed.mode} mapReady={mapReady}
+              onPin={placePin} onPlace={()=>{setPlacing(true);setSidebar(false);camera('place')}} onCancel={()=>setPlacing(false)}
+              onRemove={()=>{setObserver(null);setPlacing(false);if(view==='sky')setView('overhead')}} onCenter={()=>camera('pin')}
+              onSky={()=>{setFollow(false);setView(view==='sky'?'overhead':'sky')}} onAim={setSkyAim}
+              onLook={track=>{if(!observer)return;const target=relativeAircraft(observer,track.latest);if(target.elevation===null)return;choose(track.id);setSkyAim({heading:target.bearing,pitch:target.elevation});setView('sky')}}/>}
             <TrafficList
-              movements={upstream?.movements}
-              onDemand={upstream?.collection_mode === "on_demand"}
-              connected={feed.transport === "connected"}
+              hidden={!sidebar || observerOpen || follow}
+              radius={activeRegion.radius}
+              regionName={activeRegion.name}
+              isChangi={feed.mode!=='live'||region==='singapore'}
               sources={upstream?.sources}
               tracks={tracks}
               selected={selected}
-              onSelect={choose}
+              onSelect={chooseFromTraffic}
               now={feed.now}
               mode={feed.mode}
               query={query}
               setQuery={setQuery}
               filter={filter}
               setFilter={setFilter}
+              compact={compact}
               onDemo={() => switchMode("simulated")}
               unavailable={feed.mode === "live" && unavailable}
             />
-          )}
-          <button
-            className="collapse-panel icon-button"
-            aria-label={sidebar ? "Hide aircraft panel" : "Show aircraft panel"}
-            onClick={() => setSidebar(!sidebar)}
-          >
-            {sidebar ? (
-              <PanelLeftClose size={17} />
-            ) : (
-              <PanelLeftOpen size={17} />
+            {!compact && (
+              <button
+                className="collapse-panel icon-button"
+                aria-label={sidebar ? "Hide aircraft panel" : "Show aircraft panel"}
+                onClick={() => setSidebar(!sidebar)}
+              >
+                {sidebar ? <PanelLeftClose size={17} /> : <PanelLeftOpen size={17} />}
+              </button>
             )}
-          </button>
+          </div>
+          <WeatherControls
+            id="weather-map-panel"
+            hidden={compact && !follow && activePanel !== "weather"}
+            compact={compact}
+            preferences={weather}
+            onChange={setWeather}
+            wind={wind}
+            radar={radar}
+            unavailable={weatherUnavailable}
+            now={weatherNow}
+            radarError={playback.imageError}
+            playback={playback}
+            replayControls={inlineReplay ? replay : undefined}
+          />
         </div>
         <div className="map-topline">
           <div className="map-breadcrumb">
             <span className="tiny-dot" />
-            <span>SINGAPORE</span>
+            <span>{activeRegion.name==='Singapore'?'SINGAPORE':activeRegion.name==='London'?'UNITED KINGDOM':'JAPAN'}</span>
             <span className="slash">/</span>
-            <strong>CHANGI</strong>
-            <span className="region-badge">{COVERAGE_RADIUS_KM} km</span>
+            <strong>{activeRegion.name.toUpperCase()}</strong>
+            <span className="region-badge">{activeRegion.radius} km</span>
           </div>
           <div className="mode-switch" aria-label="Data mode">
             <button
@@ -307,7 +543,9 @@ export default function App() {
             <span>Synthetic scenario · no real flights</span>
           </div>
         )}
-        <div className="map-controls">
+        {placing&&<div className="pin-placement-banner" role="status">Tap the map to place your pin <button onClick={()=>{setPlacing(false);setSidebar(true)}}>Cancel</button></div>}
+        {view==='sky'&&<div className="pin-placement-banner"><span>SKY VIEW FROM PIN</span><button onClick={()=>setView('overhead')}>Exit sky view</button></div>}
+        {view!=='sky'&&<div className="map-controls">
           <div className="control-group">
             <button
               className="icon-button"
@@ -362,7 +600,7 @@ export default function App() {
             <Box size={16} />
             {view === "3d" ? "2D" : "3D"}
           </button>
-        </div>
+        </div>}
         {layers && (
           <section
             className="layers-popover panel"
@@ -411,27 +649,34 @@ export default function App() {
             <p>Physical geometry only. Operational availability unknown.</p>
           </section>
         )}
-        {chosen && (
+        {completed.state && <CompletedFlightsPanel
+          state={completed.state}
+          onSearch={completed.search} onOpenLeg={completed.openLeg} onBack={completed.back} onClose={closeCompleted}
+        >{journeyPanel}</CompletedFlightsPanel>}
+        {chosen && !follow && view!=='sky' && (
           <AircraftDetails
+            isChangi={activeRegion.name==='Singapore'}
             track={chosen}
             now={feed.now}
             follow={follow}
-            followAvailable={mapReady}
-            onFollow={() => setFollow(!follow)}
+            followAvailable={mapReady&&followSample(chosen,feed.now)!==null}
+            onFollow={() => {setPlacing(false);setLayers(false);setFollowCamera({...defaultFollowCamera});setFollow(true)}}
             onClose={() => {
               setSelected(null);
               setFollow(false);
             }}
-          />
+          >{journeyPanel}</AircraftDetails>
         )}
+        {follow&&chosen&&<FollowPanel track={chosen} tracks={tracks} now={feed.now} mode={feed.mode} camera={followCamera} style={followStyle} trails={trails} onCamera={setFollowCamera} onStyle={setFollowStyle} onTrails={()=>setTrails(!trails)} onSelect={id=>{setFollowCamera({...defaultFollowCamera});setSelected(id)}} onExit={()=>setFollow(false)}/>}
         {lost && (
-          <div className="lost-notice panel">
-            <strong>
-              Track lost ·{" "}
-              {previousSelection.current?.latest.callsign ?? selected}
-            </strong>
-            <p>Last position is no longer current. Follow stopped.</p>
-            <button onClick={() => setSelected(null)}>Dismiss</button>
+          <div className="details-panel panel" aria-label="Last selected aircraft">
+            <div className="section-kicker">
+              <span>LAST REGIONAL CONTACT</span>
+              <button className="icon-button small" aria-label="Dismiss" onClick={() => setSelected(null)}><X size={16}/></button>
+            </div>
+            <h2>{journey?.status === "regional" ? "Track lost · " : ""}{previousSelection.current?.latest.callsign ?? selected}</h2>
+            <p className="fine-print">The regional feed no longer has a current position for this aircraft.</p>
+            {journeyPanel}
           </div>
         )}
         {!mapReady && !mapError && (
@@ -464,10 +709,10 @@ export default function App() {
               </span>
             </div>
             <span className="stat-divider" />
-            <div>
+            {view!=='sky'&&<div>
               <strong>{Math.min(inView, tracks.length)}</strong>
               <span>IN VIEW</span>
-            </div>
+            </div>}
             <span className="stat-icon">
               <Radar size={23} />
             </span>
@@ -475,7 +720,7 @@ export default function App() {
           <div className="presentation-label">
             {follow
               ? "FOLLOW CAMERA"
-              : view === "3d"
+              : view === "sky" ? "OBSERVER SKY VIEW" : view === "3d"
                 ? "3D GEOGRAPHIC VIEW"
                 : "NORTH-UP GEOGRAPHIC VIEW"}
             <span>
@@ -539,7 +784,7 @@ export default function App() {
           </span>
         </div>
         <div>
-          <span>Buffer 10s</span>
+          <span>{view==='sky'?'Latest observed positions':'Buffer 10s'}</span>
           <span className="footer-divider" />
           <button onClick={() => setSources(true)}>Sources & accuracy</button>
           <span className="footer-divider" />
@@ -548,6 +793,7 @@ export default function App() {
       </footer>
       {sources && (
         <SourceDetails
+          isChangi={activeRegion.name==='Singapore'}
           airport={airport}
           status={upstream}
           transport={feed.transport}
