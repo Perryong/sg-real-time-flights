@@ -29,6 +29,7 @@ const journey: Journey = {
   ],
 };
 const props = { selectedTime: null, onSelectTime: vi.fn(), onFit: vi.fn(), loading: false };
+const usualRoute = { origin_iata: "PER", origin: "YPPH", destination_iata: null, destination: "WIII" };
 
 it("distinguishes the actual arrival from a diversion's originally intended airport", () => {
   render(<JourneyPanel {...props} journey={journey} />);
@@ -45,8 +46,39 @@ it("identifies an unknown airport in a confirmed airborne leg", () => {
   expect(screen.queryByText("Diverted")).toBeNull();
 });
 
+it("shows the usual airport codes for missing airborne endpoints without assigning flight times to them", () => {
+  const { rerender } = render(<JourneyPanel {...props} usualRoute={usualRoute}
+    journey={{ ...journey, status: "airborne", origin: null, destination: null, plannedDestination: null }} />);
+  expect(screen.getByText("Usual departure").parentElement?.textContent).toBe("Usual departurePER");
+  expect(screen.getByText("Usual arrival").parentElement?.textContent).toBe("Usual arrivalWIII");
+
+  rerender(<JourneyPanel {...props} usualRoute={usualRoute}
+    journey={{
+      ...journey, status: "airborne", origin: null,
+      destination: { iata: null, icao: null, name: null, city: null, lat: null, lon: null },
+    }} />);
+  expect(screen.getByText("Usual departure").parentElement?.textContent).toBe("Usual departurePER");
+  expect(screen.getByText("Intended arrival").parentElement?.textContent).toContain("BKK");
+  expect(screen.queryByText("Usual arrival")).toBeNull();
+
+  rerender(<JourneyPanel {...props} usualRoute={usualRoute}
+    journey={{ ...journey, status: "airborne", destination: null, plannedDestination: null }} />);
+  expect(screen.getByText("Departure").parentElement?.textContent).toContain("SIN");
+  expect(screen.getByText("Usual arrival").parentElement?.textContent).toBe("Usual arrivalWIII");
+  expect(screen.queryByText("Usual departure")).toBeNull();
+});
+
+it("keeps an unreported actual arrival unknown while showing a missing departure as usual", () => {
+  render(<JourneyPanel {...props} usualRoute={usualRoute} journey={{ ...journey, origin: null, destination: null }} />);
+  expect(screen.getByText("Usual departure").parentElement?.textContent).toBe("Usual departurePER");
+  expect(screen.getByText("Arrival").parentElement?.textContent).toContain("Unknown airport");
+  expect(screen.getByText("Originally intended arrival").parentElement?.textContent).toContain("BKK");
+  expect(screen.queryByText("Usual arrival")).toBeNull();
+});
+
 it("labels archived airports and times as observations and credits the adapted data", () => {
-  render(<JourneyPanel {...props} journey={{ ...journey, status: "completed", source: "FlyItalyADSB", destination: null }} />);
+  render(<JourneyPanel {...props} usualRoute={usualRoute}
+    journey={{ ...journey, status: "completed", source: "FlyItalyADSB", destination: null }} />);
   expect(screen.getByText("Observed departure airport").parentElement?.textContent).toContain("SIN");
   expect(screen.getByText("Observed arrival airport").parentElement?.textContent).toContain("Unknown airport");
   expect(screen.getAllByText(/^Observed .*SGT$/)).toHaveLength(2);

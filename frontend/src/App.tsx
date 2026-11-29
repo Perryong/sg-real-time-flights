@@ -44,6 +44,7 @@ import { CompletedFlightsPanel } from "./journey/CompletedFlightsPanel";
 import { useCompletedJourney, useJourney } from "./hooks/useJourney";
 import { useTraffic } from "./hooks/useTraffic";
 import { freshness, effectiveUpstreamState } from "./data/freshness";
+import { routeFor } from "./data/routes";
 import type { Airport, Mode, Track } from "./data/types";
 
 import WeatherControls from './components/WeatherControls';
@@ -166,6 +167,7 @@ export default function App() {
     if (archivedJourney?.points.length) setFitRequest(previous => ({ id: archivedJourney.id, nonce: previous.nonce + 1 }));
   }, [archivedJourney]);
   const journeyPanel = journey && <JourneyPanel journey={journey} loading={!completedOpen && history.loading}
+    usualRoute={!completedOpen && chosen ? routeFor(chosen.latest, feed.now) : null}
     message={completedOpen ? completedSelection?.message : history.message} selectedTime={journeyTime}
     onSelectTime={completedOpen ? completed.selectTime : history.selectTime} onFit={fitJourney}/>;
   const closeCompleted = () => {

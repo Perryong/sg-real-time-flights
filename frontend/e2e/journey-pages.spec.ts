@@ -88,7 +88,7 @@ for (const mobile of [false, true]) {
       expect(queries.filter(query => query.has("id"))).toHaveLength(1);
     });
 
-    test("switches from an arrival to an overflight and keeps usual routes separate", async ({page}) => {
+    test("shows usual airport codes only for missing live endpoints", async ({page}, testInfo) => {
       const now = Math.floor(Date.now() / 1000);
       const frame = structuredClone(demo.frames[0]);
       Object.assign(frame, {mode:"live", scenario_time:null, server_time:now});
@@ -100,8 +100,8 @@ for (const mobile of [false, true]) {
         track.id = "live:icao24:" + hex;
         Object.assign(track.latest, {id:track.id, provider:"Test feed", provider_id:hex, mode:"live", callsign,
           position_time:now, receipt_time:now, lat:1.48, lon:103.94 + index * 0.1,
-          route:callsign === "TEST225" ? {provider:"flyitalyadsb",callsign,origin:"WMKP",destination:"WSSS",
-            origin_iata:"PEN",destination_iata:"SIN",observed_count:9,last_seen_day:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now} : null});
+          route:callsign ? {provider:"flyitalyadsb",callsign,origin:index === 0 ? "WMKP" : "WSSS",destination:"WMKK",
+            origin_iata:index === 0 ? "PEN" : "SIN",destination_iata:"KUL",observed_count:9,last_seen_day:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now} : null});
         track.history = [track.latest];
         return track;
       });
@@ -123,13 +123,25 @@ for (const mobile of [false, true]) {
       for (const [index, callsign] of callsigns.entries()) {
         if (mobile) await page.getByRole("group",{name:"Map panels"}).getByRole("button",{name:"Traffic",exact:true}).click();
         await page.getByRole("button",{name:"Select " + (callsign ?? "abcd03"),exact:true}).click();
-        if (index < 2) {
-          await expect(panel.getByText(index === 0 ? "SIN" : "CGK",{exact:true})).toBeVisible();
-          await expect(panel.getByText(index === 0 ? "Unknown airport" : "PEN",{exact:true})).toBeVisible();
+        const endpoint = (label: string) => panel.locator(".journey-endpoint").filter({has: page.getByText(label, {exact:true})}).locator("dd strong");
+        if (index === 0) {
+          await expect(endpoint("Usual departure")).toHaveText("PEN");
+          await expect(endpoint("Intended arrival")).toHaveText("SIN");
+        } else if (index === 1) {
+          await expect(endpoint("Departure")).toHaveText("PEN");
+          await expect(endpoint("Intended arrival")).toHaveText("CGK");
+        } else if (index === 2) {
+          await expect(endpoint("Usual departure")).toHaveText("SIN");
+          await expect(endpoint("Usual arrival")).toHaveText("KUL");
+          const route = panel.locator(".journey-route");
+          await expect(route.getByRole("link")).toHaveCount(0);
+          await expect(route.locator(".journey-route-arrow")).toBeVisible();
+          await route.scrollIntoViewIfNeeded();
+          await page.screenshot({path:testInfo.outputPath("usual-route.png")});
         } else {
           await expect(panel.getByText("Regional observations")).toBeVisible();
           await expect(panel.getByText("Unknown airport")).toHaveCount(2);
-          if (callsign) await expect(page.getByRole("heading", {name:"Usual route · PEN → SIN"})).toBeVisible();
+          await expect(endpoint("Usual departure")).toHaveCount(0);
         }
       }
       expect(requests).toEqual(callsigns.filter(Boolean));
