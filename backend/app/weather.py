@@ -8,6 +8,7 @@ import time
 import uuid
 from email.utils import parsedate_to_datetime
 from functools import cache
+from pathlib import Path
 
 import httpx
 from fastapi import APIRouter, Request
@@ -69,14 +70,22 @@ class WeatherArea:
 
 
 SINGAPORE_AREA = WeatherArea('singapore', 'Changi Airport', *regions.REGIONS['singapore'], 125, 'Asia/Singapore')
+MALAYSIA_TIMEZONE = 'Asia/Kuala_Lumpur'
+_wind_area_catalogue = Path(__file__).resolve().parents[2] / 'data/malaysia/wind-areas.json'
+MALAYSIA_WIND_AREAS = {
+    area['id']: WeatherArea(**area, timezone_name=MALAYSIA_TIMEZONE)
+    for area in json.loads(_wind_area_catalogue.read_text())
+}
 
 
-def weather_area(region):
+def weather_area(region, layer):
     if region == SINGAPORE_AREA.id:
         return SINGAPORE_AREA
     airport = regions.MALAYSIA_AIRPORTS.get(region)
     if airport:
-        return WeatherArea(region, airport['name'], *regions.REGIONS[region], 100, 'Asia/Kuala_Lumpur')
+        return WeatherArea(region, airport['name'], *regions.REGIONS[region], 100, MALAYSIA_TIMEZONE)
+    if layer == 'wind_regional':
+        return MALAYSIA_WIND_AREAS.get(region)
     return None
 
 
@@ -750,9 +759,9 @@ async def weather(request: Request):
     headers = {'Cache-Control': 'no-store'}
     if layer not in INTERVAL or len(query.getlist('layer')) != 1 or set(query) - {'layer', 'region'}:
         return JSONResponse({'error': 'Choose layer=' + ', '.join(INTERVAL)}, status_code=400, headers=headers)
-    area = weather_area(query.get('region', SINGAPORE_AREA.id))
+    area = weather_area(query.get('region', SINGAPORE_AREA.id), layer)
     if area is None or len(query.getlist('region')) > 1:
-        return JSONResponse({'error': 'Choose Singapore or an available Malaysia airport'}, status_code=400, headers=headers)
+        return JSONResponse({'error': 'Choose a region supported by this weather layer'}, status_code=400, headers=headers)
     if area != SINGAPORE_AREA and layer not in MODEL_LAYERS:
         type_name = 'Observed wind' if layer == 'wind' else 'Rain radar'
         frame = envelope(layer, time.time(), message=f'{type_name} is unavailable for {area.name}', area=area)

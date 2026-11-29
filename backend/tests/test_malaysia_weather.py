@@ -14,27 +14,30 @@ from backend.tests.test_cloud import command, redis_port
 
 
 @pytest_asyncio.fixture
-async def airport_weather(command, monkeypatch):
+async def airport_weather(command, monkeypatch, request):
     namespace = 'test:weather:malaysia:' + uuid.uuid4().hex
     requests = []
     calls = []
     clock = {'now': NOW}
     cache_class, feed_class, client_class = weather.WeatherCache, weather.WeatherFeed, httpx.AsyncClient
 
-    async def upstream(request):
-        if request.url.host == 'redis.example':
-            args = json.loads(request.content)
+    async def upstream(http_request):
+        if http_request.url.host == 'redis.example':
+            args = json.loads(http_request.content)
             calls.append(args)
             return httpx.Response(200, json={'result': await asyncio.to_thread(command, *args)})
-        requests.append(request)
-        assert request.url.host == 'api.open-meteo.com'
-        params = request.url.params
+        requests.append(http_request)
+        assert http_request.url.host == 'api.open-meteo.com'
+        params = http_request.url.params
         if params['timezone'] == 'UTC':
             payload = [{
                 'latitude': float(lat), 'longitude': float(lon), 'utc_offset_seconds': 0,
                 'current_units': {'time': 'unixtime', 'interval': 'seconds', 'wind_speed_10m': 'm/s', 'wind_direction_10m': '°'},
                 'current': {'time': NOW - 60, 'interval': 900, 'wind_speed_10m': 4.5, 'wind_direction_10m': 90},
             } for lat, lon in zip(params['latitude'].split(','), params['longitude'].split(','), strict=True)]
+            if getattr(request, 'param', None) == 'missing northern sample':
+                northernmost = max(range(len(payload)), key=lambda index: payload[index]['latitude'])
+                payload[northernmost]['current']['wind_speed_10m'] = None
         else:
             payload = outlook_payload()
             payload.update(latitude=float(params['latitude']), longitude=float(params['longitude']), timezone=params['timezone'])
@@ -71,6 +74,71 @@ async def test_model_wind_is_scoped_to_the_selected_airport(airport_weather):
     assert singapore.status_code == 200 and singapore.json()['coverage_km'] == 500
     assert 'region' not in singapore.json() and len(singapore.json()['points']) == 49
     assert len(requests) == 3
+
+
+@pytest.mark.asyncio
+async def test_nationwide_wind_areas_have_independent_frames_and_share_the_provider_budget(airport_weather, command):
+    get, requests, _, _, namespace = airport_weather
+    areas = {'my-peninsular': (620, 4, 101.75), 'my-east': (780, 4.15, 114.5)}
+    responses = await asyncio.gather(*(get(region, 'wind_regional') for region in areas))
+    for (region, (coverage, lat, lon)), response in zip(areas.items(), responses, strict=True):
+        assert response.status_code == 200
+        frame = response.json()
+        assert frame['region'] == region and frame['coverage_km'] == coverage
+        assert frame['state'] == 'fresh' and frame['retry_after'] == 900
+        assert len(frame['points']) == 21
+        center = next(point for point in frame['points'] if point['id'] == 'regional:0:0')
+        assert (center['lat'], center['lon']) == pytest.approx((lat, lon))
+        cached = await get(region, 'wind_regional')
+        assert cached.json()['points'] == frame['points']
+    assert len(requests) == 2
+
+    budget_key = namespace + ':open-meteo:malaysia'
+    now = int(command('TIME')[0])
+    assert int(command('GET', budget_key)) == pytest.approx(now + 840, abs=3)
+    assert (await get('my-wmkk', 'changi_outlook')).status_code == 200
+    assert int(command('GET', budget_key)) == pytest.approx(now + 860, abs=3)
+    command('SET', budget_key, now + 7900)
+    assert (await get('my-wmkk', 'wind_regional')).status_code == 429
+    assert len(requests) == 3
+
+
+@pytest.mark.asyncio
+async def test_nationwide_wind_areas_do_not_allow_other_weather_layers(airport_weather):
+    get, requests, calls, *_ = airport_weather
+    for region in ('my-peninsular', 'my-east'):
+        for layer in ('wind', 'changi_outlook', 'radar', 'radar_wide', 'radar_history'):
+            assert (await get(region, layer)).status_code == 400
+    assert requests == calls == []
+
+
+def has_complete_cell_at(points, lat, lon):
+    grid = {tuple(map(int, point['id'].split(':')[1:])): point for point in points}
+    for row, col in grid:
+        keys = [(row, col), (row, col+1), (row+1, col+1), (row+1, col)]
+        if not all(key in grid for key in keys):
+            continue
+        quad = [grid[key] for key in keys]
+        if all((end['lon']-start['lon'])*(lat-start['lat']) >= (end['lat']-start['lat'])*(lon-start['lon'])
+               for start, end in zip(quad, quad[1:] + quad[:1], strict=True)):
+            return True
+    return False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('airport_weather', ['missing northern sample'], indirect=True)
+async def test_nationwide_wind_supports_every_airport_without_an_outlying_sample(airport_weather):
+    get, *_ = airport_weather
+    point_sets = []
+    for region in ('my-peninsular', 'my-east'):
+        response = await get(region, 'wind_regional')
+        assert response.status_code == 200
+        points = response.json()['points']
+        assert len(points) == 20
+        point_sets.append(points)
+    for airport in regions.MALAYSIA_AIRPORTS.values():
+        supporting_areas = sum(has_complete_cell_at(points, airport['lat'], airport['lon']) for points in point_sets)
+        assert supporting_areas == 1, airport['name']
 
 
 @pytest.mark.asyncio
