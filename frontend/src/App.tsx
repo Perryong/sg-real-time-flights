@@ -41,10 +41,9 @@ import AircraftDetails, { formatTime } from "./components/AircraftDetails";
 import SourceDetails from "./components/SourceDetails";
 import { JourneyPanel } from "./journey/JourneyPanel";
 import { CompletedFlightsPanel } from "./journey/CompletedFlightsPanel";
-import { useCompletedJourney, useJourney } from "./hooks/useJourney";
+import { useCompletedJourney, useJourney, useUsualRoute } from "./hooks/useJourney";
 import { useTraffic } from "./hooks/useTraffic";
 import { freshness, effectiveUpstreamState } from "./data/freshness";
-import { routeFor } from "./data/routes";
 import type { Airport, Mode, Track } from "./data/types";
 
 import WeatherControls from './components/WeatherControls';
@@ -151,6 +150,7 @@ export default function App() {
   const history = useJourney(journeyTrack, region === "singapore", feed.getNow, !!chosen);
   const completed = useCompletedJourney();
   const completedOpen = completed.state !== null;
+  const usualRoute = useUsualRoute(completedOpen ? undefined : chosen?.latest, history.journey, history.loading, feed.now);
   const completedVisible = completedOpen && (!compact || activePanel === "collapsed");
   const completedReplay = completed.state?.phase === "results" ? completed.state.replay : null;
   const completedSelection = completedReplay?.phase === "ready" ? completedReplay : null;
@@ -167,7 +167,7 @@ export default function App() {
     if (archivedJourney?.points.length) setFitRequest(previous => ({ id: archivedJourney.id, nonce: previous.nonce + 1 }));
   }, [archivedJourney]);
   const journeyPanel = journey && <JourneyPanel journey={journey} loading={!completedOpen && history.loading}
-    usualRoute={!completedOpen && chosen ? routeFor(chosen.latest, feed.now) : null}
+    usualRoute={usualRoute}
     message={completedOpen ? completedSelection?.message : history.message} selectedTime={journeyTime}
     onSelectTime={completedOpen ? completed.selectTime : history.selectTime} onFit={fitJourney}/>;
   const closeCompleted = () => {

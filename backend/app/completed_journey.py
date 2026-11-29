@@ -17,6 +17,8 @@ from .normalize import number
 from .provider import FLYITALY_API_URL
 
 HISTORY_DAYS = 7
+USUAL_CACHE_SECONDS = 6 * 3600
+UNKNOWN_AIRPORTS = {'origin':None, 'destination':None}
 MAX_LEG_SECONDS = 26 * 3600
 DISABLED = 'Completed journeys are unavailable on this server.'
 UNAVAILABLE = 'FlyItalyADSB journey history is temporarily unavailable.'
@@ -90,6 +92,74 @@ def observed_leg(row, day, now):
     if callsign and not CALLSIGN.fullmatch(callsign):
         callsign = None
     return ObservedLeg(icao.lower(), callsign, start, end, origin, departure, destination, arrival)
+
+
+def covered_history_days(coverage, today):
+    lower, upper, missing = (coverage.get(key) for key in ('from', 'to', 'missing'))
+    if not isinstance(missing, list):
+        return set()
+    dates = [lower, upper, *missing]
+    if any(not isinstance(day, str) or not DATE.fullmatch(day) for day in dates):
+        return set()
+    try:
+        first, last, *gaps = map(date.fromisoformat, dates)
+    except ValueError:
+        return set()
+    days = (today - timedelta(days=offset) for offset in range(1, HISTORY_DAYS + 1))
+    return {day for day in days if first <= day <= last and day not in gaps}
+
+
+def agreed_airport(votes):
+    if len({flight for flight, _, _ in votes}) < 2:
+        return None
+    icaos = {icao for _, icao, _ in votes if icao}
+    iatas = {iata for _, _, iata in votes if iata}
+    if len(icaos) > 1 or len(iatas) > 1:
+        return None
+    if icaos and iatas and not any(icao and iata for _, icao, iata in votes):
+        return None
+    return next(iter(iatas or icaos), None)
+
+
+def usual_airports(history, callsign, today, now):
+    response_callsign = history.get('callsign', callsign)
+    if not isinstance(response_callsign, str) or normalized_callsign(response_callsign) != callsign:
+        return UNKNOWN_AIRPORTS, False
+    covered = covered_history_days(history['coverage'], today)
+    cacheable = len(covered) == HISTORY_DAYS
+    votes = {'origin':[], 'destination':[]}
+    for row in history['flights']:
+        try:
+            leg = observed_leg(row, None, now)
+        except ValueError:
+            cacheable = False
+            continue
+        day = utc_day(leg.start)
+        if leg.callsign != callsign or row.get('day', day.isoformat()) != day.isoformat():
+            cacheable = False
+            continue
+        if day not in covered:
+            cacheable = False
+            continue
+        if leg.departure is not None and leg.arrival is not None and leg.departure > leg.arrival:
+            cacheable = False
+            continue
+        for field, key, airport, observed_at in (
+            ('origin', 'from', leg.origin, leg.departure),
+            ('destination', 'to', leg.destination, leg.arrival),
+        ):
+            endpoint = row.get(key)
+            if endpoint is None:
+                continue
+            if not isinstance(endpoint, dict) or (endpoint.get('time') is not None and observed_at is None):
+                cacheable = False
+                continue
+            if any(endpoint.get(key) not in (None, '') and not (airport and airport[code])
+                    for key, code in (('airport', 'icao'), ('iata', 'iata'))):
+                cacheable = False
+            if airport and (airport['icao'] or airport['iata']):
+                votes[field].append(((leg.icao, leg.start), airport['icao'], airport['iata']))
+    return {field:agreed_airport(observations) for field, observations in votes.items()}, cacheable
 
 
 def archive_index(payload, day, direction, now):
@@ -176,16 +246,55 @@ class CompletedJourneyService:
     async def flight_history(self, callsign, today):
         key = f'flights:{callsign}:{today}'
         cached = await self.cache.get(key)
-        if cached is not None:
-            return cached
-        if not await self.cache.claim(key):
-            return await self.cache.get(key)
-        payload = await self.fetch(f'/flights/callsign/{callsign}', days=HISTORY_DAYS)
-        if payload is None or not isinstance(payload.get('flights'), list) or not isinstance(payload.get('coverage'), dict):
+        if cached is None:
+            if await self.cache.claim(key):
+                try:
+                    payload = await self.fetch(f'/flights/callsign/{callsign}', days=HISTORY_DAYS)
+                    if payload is None or not isinstance(payload.get('flights'), list) or not isinstance(payload.get('coverage'), dict):
+                        raise ValueError('Invalid callsign flight history')
+                    cached = {field:payload[field] for field in ('callsign', 'flights', 'coverage') if field in payload}
+                except JourneyAccessDenied:
+                    cached = {'failure':'denied'}
+                except CacheLimited:
+                    cached = {'failure':'limited'}
+                except TRANSIENT_ERRORS:
+                    cached = {'failure':'unavailable'}
+                await self.cache.put(key, cached, REFRESH_SECONDS)
+            else:
+                cached = await self.wait_for_cached(key)
+        if not cached or cached.get('failure') == 'unavailable':
             return None
-        history = {'flights':payload['flights'], 'coverage':payload['coverage']}
-        await self.cache.put(key, history, REFRESH_SECONDS)
-        return history
+        if cached.get('failure') == 'denied':
+            raise JourneyAccessDenied()
+        if cached.get('failure') == 'limited':
+            raise CacheLimited()
+        return cached
+
+    async def wait_for_cached(self, key):
+        for delay in (0, .15, .45, 1.2, 3.2):
+            if delay:
+                await asyncio.sleep(delay)
+            if (cached := await self.cache.get(key)) is not None:
+                return cached
+        return None
+
+    async def usual(self, callsign):
+        now = self.clock()
+        today = utc_day(now)
+        key = f'usual:{callsign}:{today}'
+        airports = UNKNOWN_AIRPORTS
+        try:
+            cached = await self.cache.get(key)
+            if cached is not None:
+                return cached
+            history = await self.flight_history(callsign, today)
+            if history is not None:
+                airports, cacheable = usual_airports(history, callsign, today, now)
+                if cacheable:
+                    await self.cache.put(key, airports, USUAL_CACHE_SECONDS)
+        except (JourneyAccessDenied, CacheLimited, CacheUnavailable, *TRANSIENT_ERRORS):
+            pass
+        return airports
 
     async def lookup(self, callsign, day, today):
         key = f'journey:{callsign}:{day}'
@@ -223,12 +332,7 @@ class CompletedJourneyService:
             if cached is not None:
                 return cached
             if not await self.cache.claim(key):
-                for delay in (0, .15, .45, 1.2, 3.2):
-                    if delay:
-                        await asyncio.sleep(delay)
-                    if (cached := await self.cache.get(key)) is not None:
-                        return cached
-                return {'failure':'unavailable'}
+                return await self.wait_for_cached(key) or {'failure':'unavailable'}
             try:
                 payload = await self.fetch('/flights/airport/WSSS', date=day, type=kind)
                 index = archive_index(payload, day, kind, self.clock())
@@ -409,3 +513,18 @@ async def completed_journey_response(request: Request, settings, service, clock=
             except TimeoutError:
                 result = completed_result(field, None, UNAVAILABLE, True)
     return JSONResponse(result, headers={'Cache-Control':'no-store'})
+
+
+async def usual_journey_response(request: Request, settings, service):
+    params = request.query_params
+    callsign = normalized_callsign(params.get('callsign', ''))
+    if set(params) != {'callsign'} or len(params.getlist('callsign')) != 1 or not CALLSIGN.fullmatch(callsign):
+        callsign = ''
+    airports = UNKNOWN_AIRPORTS
+    if callsign and settings.flyitaly_enabled and settings.flyitaly_api_key and service is not None:
+        try:
+            async with asyncio.timeout(24):
+                airports = await service.usual(callsign)
+        except TimeoutError:
+            pass
+    return JSONResponse({'callsign':callsign, **airports}, headers={'Cache-Control':'no-store'})

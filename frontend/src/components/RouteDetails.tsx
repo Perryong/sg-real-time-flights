@@ -74,7 +74,7 @@ export default function RouteDetails({observation:o,now,isChangi=true}:{observat
       <h3>Usual route · {route.origin_iata??route.origin} → {route.destination_iata??route.destination}</h3>
       <p>FlyItalyADSB observed this route {route.observed_count} times, most recently on {route.last_seen_day} (UTC).</p>
       <p>{intent==='inbound' ? 'This route ends at Changi and the current course points toward it.' : intent==='outbound' ? 'This route starts at Changi and the current course points away from it.' : 'Changi direction is unknown.'} Today’s destination is unconfirmed.</p>
-    </> : <p>No recent matching route evidence. Nearby traffic may serve other airports or pass through.</p>}
+    </> : <p>No recent matching route evidence in the regional feed. Nearby traffic may serve other airports or pass through.</p>}
     {statusUrl && <a className="primary-button flight-status-link" href={statusUrl} target="_blank" rel="noreferrer">
       Check flight status on Google <ExternalLink size={13} aria-hidden="true" />
     </a>}

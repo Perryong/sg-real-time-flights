@@ -29,6 +29,27 @@ export interface Journey {
   arrivalTime?: number | null;
 }
 
+export interface UsualRoute {
+  origin: string | null;
+  destination: string | null;
+}
+
+export function airportLabel(airport: Airport | null) {
+  return airport?.iata || airport?.icao || airport?.name || airport?.city;
+}
+
+export function journeyAirports({ status, origin, destination, plannedDestination }: Journey) {
+  const departure = status === "regional" ? null : origin;
+  const actual = status === "regional" ? null : destination;
+  const intended = status === "regional" || status === "completed" ? null : plannedDestination;
+  const arrival = status !== "arrived" && intended && !airportLabel(actual) ? intended : actual;
+  return {
+    departure, arrival, intended,
+    canUseUsualDeparture: status !== "completed" && !airportLabel(departure),
+    canUseUsualArrival: status !== "completed" && status !== "arrived" && !airportLabel(arrival),
+  };
+}
+
 export interface CompletedLeg {
   icao: string;
   start: number;

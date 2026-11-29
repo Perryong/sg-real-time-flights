@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { completedJourneyUrl, journeyUrl } from "../data/hosting";
-import type { Track } from "../data/types";
-import type { Airport, CompletedLeg, Journey, JourneyPoint } from "../journey/types";
+import { completedJourneyUrl, journeyUrl, usualJourneyUrl } from "../data/hosting";
+import { routeFor } from "../data/routes";
+import type { Observation, Track } from "../data/types";
+import { journeyAirports, type Airport, type CompletedLeg, type Journey, type JourneyPoint, type UsualRoute } from "../journey/types";
 
 export function regionalJourney(track: Track): Journey {
   const latest = track.latest;
@@ -31,6 +32,10 @@ function lookupParams(track: Track) {
   });
 }
 
+function inDatedLookupWindow(params: URLSearchParams, now: number) {
+  return now - Number(params.get("observed_at")) <= 180;
+}
+
 type Lookup = { anchor: Track; journey: Journey | null; message?: string };
 
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
@@ -48,6 +53,48 @@ function providerJourney(value: unknown): value is Journey {
     Array.isArray(value.points) && value.points.every(point => record(point) && epoch(point.time) &&
       coordinate(point.lat, 90) && coordinate(point.lon, 180) && typeof point.estimated === "boolean" &&
       (point.altitude_ft === null || Number.isFinite(point.altitude_ft)));
+}
+
+function airportCode(value: unknown) {
+  return typeof value === "string" && /^[A-Z0-9]{3,4}$/.test(value) ? value : null;
+}
+
+function usualRouteCallsign(observation: Observation | undefined) {
+  if (observation?.mode !== "live") return;
+  const callsign = observation.callsign?.replace(/\s/g, "").toUpperCase();
+  const registration = observation.registration?.replace(/[-\s]/g, "").toUpperCase();
+  if (callsign && /^[A-Z0-9][A-Z0-9-]{0,11}$/.test(callsign) && callsign !== observation.provider_id.toUpperCase() &&
+      callsign.replace(/-/g, "") !== registration) return callsign;
+}
+
+export function useUsualRoute(observation: Observation | undefined, journey: Journey | null, loading: boolean, now: number): UsualRoute | null {
+  const airports = journey && journeyAirports(journey);
+  const bulkRoute = observation && routeFor(observation, now);
+  const callsign = !loading && !bulkRoute && (airports?.canUseUsualDeparture || airports?.canUseUsualArrival)
+    ? usualRouteCallsign(observation) : undefined;
+  const aircraftId = observation?.id;
+  const [lookup, setLookup] = useState<{ aircraftId: string; callsign: string; route: UsualRoute } | null>(null);
+
+  useEffect(() => {
+    setLookup(null);
+    if (!aircraftId || !callsign) return;
+    const request = { aircraftId, callsign };
+    const controller = new AbortController();
+    const params = new URLSearchParams({ callsign });
+    async function load() {
+      const response = await fetch(`${usualJourneyUrl}?${params}`, { signal: controller.signal, credentials: "omit", cache: "no-store" });
+      if (!response.ok) return;
+      const body: unknown = await response.json();
+      if (controller.signal.aborted || !record(body) || body.callsign !== callsign) return;
+      const route = { origin: airportCode(body.origin), destination: airportCode(body.destination) };
+      if (route.origin || route.destination) setLookup({ ...request, route });
+    }
+    void load().catch(() => {});
+    return () => controller.abort();
+  }, [aircraftId, callsign]);
+
+  if (bulkRoute) return { origin: bulkRoute.origin_iata ?? bulkRoute.origin, destination: bulkRoute.destination_iata ?? bulkRoute.destination };
+  return lookup && lookup.aircraftId === aircraftId && lookup.callsign === callsign ? lookup.route : null;
 }
 
 const wallClock = () => Date.now() / 1000;
@@ -91,7 +138,7 @@ export function useJourney(track: Track | null, singapore: boolean, now = wallCl
       const latest = latestTrack.current;
       const params = pinned ?? (latest && lookupParams(latest));
       let retry = true;
-      if (!document.hidden && params && (pinned || now() - Number(params.get("observed_at")) <= 180)) {
+      if (!document.hidden && params && (pinned || inDatedLookupWindow(params, now()))) {
         try {
           const response = await fetch(`${journeyUrl}?${params}`, { signal: controller.signal, credentials: "omit", cache: "no-store" });
           if (!response.ok) throw Error();
@@ -122,9 +169,10 @@ export function useJourney(track: Track | null, singapore: boolean, now = wallCl
 
   const regional = useMemo(() => track ? regionalJourney(track) : null, [track]);
   const current = singapore && result?.anchor === anchor ? result : null;
+  const pending = !current && singapore && track && lookupParams(track);
   return {
     journey: current?.journey ?? regional,
-    loading: !current && !!anchor && singapore && !!lookupParams(anchor),
+    loading: !!pending && inDatedLookupWindow(pending, now()),
     message: current?.message,
     selectedTime: point?.anchor === anchor ? point?.time ?? null : null,
     locateRequest: point?.anchor === anchor ? point?.request : undefined,
