@@ -33,7 +33,7 @@ const singaporeDate = new Intl.DateTimeFormat('en-SG', {
   dateStyle: 'long',
 });
 
-function flightStatusUrl(o: Observation) {
+function flightStatusUrl(o: Observation, hasMatchingRoute: boolean) {
   const callsign = o.callsign?.trim();
   if (!callsign) return null;
 
@@ -43,6 +43,8 @@ function flightStatusUrl(o: Observation) {
 
   const match = /^([A-Z]{2,3}|[A-Z]\d|\d[A-Z])(\d{1,4})([A-Z]?)$/.exec(normalized);
   if (!match) return null;
+  const couldBeUsRegistration = /^N[1-9](?:\d{0,4}|\d{0,3}[A-HJ-NP-Z])$/.test(normalized);
+  if (couldBeUsRegistration && !registration && !hasMatchingRoute) return null;
 
   const [, carrier, number, suffix] = match;
   const iata = suffix ? undefined : iataByIcao.get(carrier);
@@ -65,7 +67,7 @@ export function OfficialBoards() {
 export default function RouteDetails({observation:o,now,isChangi=true}:{observation:Observation;now:number;isChangi?:boolean}) {
   if(o.mode!=='live') return null;
   const route=routeFor(o,now),intent=isChangi?changiIntent(o,now):'unknown';
-  const statusUrl = flightStatusUrl(o);
+  const statusUrl = flightStatusUrl(o, Boolean(route));
   return <section className="route-details" aria-label={isChangi?"Changi route estimate":"Usual route"}>
     {isChangi&&<strong className={`route-intent ${intent}`}>{intentLabel[intent]}</strong>}
     {route ? <>
