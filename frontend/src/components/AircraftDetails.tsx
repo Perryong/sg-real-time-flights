@@ -9,6 +9,7 @@ import {
 import type { Track } from "../data/types";
 import {reportedAircraftName} from "../data/aircraftModels";
 import RouteDetails from "./RouteDetails";
+import AircraftShare from "./AircraftShare";
 import { freshness } from "../data/freshness";
 import { displayPosition } from "../data/display";
 export const titleCase = (s: string) =>
@@ -27,6 +28,7 @@ interface Props {
   now: number;
   follow: boolean;
   followAvailable?: boolean;
+  shareUrl?: string;
   onFollow: () => void;
   onClose: () => void;
 }
@@ -36,6 +38,7 @@ export default function AircraftDetails({
   now,
   follow,
   followAvailable = true,
+  shareUrl,
   isChangi = true,
   onFollow,
   onClose,
@@ -75,6 +78,7 @@ export default function AircraftDetails({
           </p>
         </div>
       </div>
+      <AircraftShare key={track.id} url={shareUrl} />
       {children}
       <RouteDetails observation={o} now={now} isChangi={isChangi} />
       <div className="aircraft-silhouette" aria-hidden="true">

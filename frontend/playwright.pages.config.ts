@@ -20,7 +20,7 @@ export default defineConfig({
   forbidOnly: hostedWeather,
   workers: hostedWeather ? 1 : undefined,
   projects: hostedWeather ? [
-    { name: "chromium", grep: /@hosted-weather|@passenger-search/, use: chromium },
+    { name: "chromium", grep: /@hosted-weather|@passenger-search|@share-aircraft/, use: chromium },
     { name: "webkit-touch", grep: /@touch-weather/, use: devices["iPhone 13"] },
   ] : undefined,
   use:{baseURL:"http://127.0.0.1:4187/sg-real-time-flights/",

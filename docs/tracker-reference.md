@@ -166,7 +166,7 @@ PYTHONPATH=. .venv/bin/python scripts/build_fixtures.py --check
 .venv/bin/python scripts/verify_airport.py
 ```
 
-Every pull request also builds Pages against a fixture API and checks passenger search, Singapore radar timing and both Malaysia wind views. To run the hosted checks locally from the repository root:
+Every pull request also builds Pages against a fixture API and checks passenger search, Singapore radar timing, both Malaysia wind views and aircraft sharing in a fresh browser. To run the hosted checks locally from the repository root:
 
 ```sh
 cd frontend
@@ -245,6 +245,8 @@ The daytime follow view uses the CC0 Poly Haven sky documented by [3DStreet](htt
 ## Regional weather overlays
 
 Use **Traffic** and **Weather** to switch views in the same sidebar. On smaller screens, the same controls appear in the map drawer. Use **Collapse panels** to see more of the map. In Traffic, search by callsign, registration or a supported passenger flight number. For example, `SQ442` and `sq 442` find the broadcast callsign `SIA442`. Select a flight to locate it, then open Weather to adjust a layer or replay rain radar.
+
+**Share this aircraft** sends a short-lived link from an eligible live aircraft card. The recipient opens the same region and selects the aircraft if its reported address and callsign still match a recent observation. Links expire 15 minutes after the shared observation. If the aircraft leaves coverage, choose **View current traffic**. The link contains the aircraft identity, region and observation time.
 
 Wind and Rain radar are off initially and remember their state for the browser session. Both layers are available in Singapore Live mode, including Cesium aircraft-follow and pinned views. The Singapore aircraft map spans a 500 km radius; regional model wind samples cover that area, while the widest official NEA rain-radar product covers 480 km. Coverage outside the radar product remains unknown.
 
