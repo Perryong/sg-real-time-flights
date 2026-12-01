@@ -1,5 +1,5 @@
 import { airportUrl, assetUrl, liveAvailable, httpFeedUrl } from "./data/hosting";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, lazy, Suspense } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore, lazy, Suspense } from "react";
 import {
   Radar,
   MapPin,
@@ -42,6 +42,7 @@ import { CompletedFlightsPanel } from "./journey/CompletedFlightsPanel";
 import { useCompletedJourney, useJourney, useUsualRoute } from "./hooks/useJourney";
 import { useTraffic } from "./hooks/useTraffic";
 import { freshness, effectiveUpstreamState } from "./data/freshness";
+import { aircraftShareTime, aircraftShareUrl, createSharedAircraft, findSharedAircraft, readSharedAircraft } from "./data/sharedAircraft";
 import type { Airport, Mode, Track } from "./data/types";
 
 import WeatherControls from './components/WeatherControls';
@@ -59,9 +60,29 @@ function subscribeToCompactPanels(onChange: () => void) {
   return () => compactPanels.removeEventListener("change", onChange);
 }
 const getCompactPanels = () => compactPanels.matches;
+const supportsSharedRegion = (region: RegionId) => liveAvailable && (region === "singapore" || Boolean(httpFeedUrl));
+const shareLookupMs = 30_000;
+const shareNotice = {
+  pending: "Looking for this aircraft in live traffic…",
+  invalid: "This aircraft link is invalid.",
+  expired: "This aircraft link has expired.",
+  unavailable: "Live traffic is unavailable.",
+  missing: "This aircraft is no longer in view.",
+};
 
 export default function App() {
-  const [region,chooseRegion]=useState<RegionId>("singapore");
+  const [shared, setShared] = useState(() => readSharedAircraft(location.hash));
+  const [region,chooseRegion]=useState<RegionId>(() =>
+    shared.phase === "pending" && supportsSharedRegion(shared.aircraft.region) ? shared.aircraft.region : "singapore",
+  );
+  const clearShared = () => {
+    if (shared.phase !== "idle") setShared({ phase: "idle" });
+    if (location.hash && readSharedAircraft(location.hash).phase !== "idle") {
+      const url = new URL(location.href);
+      url.hash = "";
+      window.history.replaceState(window.history.state, "", url);
+    }
+  };
   const [windOverview,setWindOverview]=useState(false);
   const setRegion=(next:RegionId)=>{
     chooseRegion(next);
@@ -185,6 +206,7 @@ export default function App() {
     completedTrigger.current?.focus();
   };
   const openCompleted = () => {
+    clearShared();
     setSelected(null);
     setFollow(false);
     setPlacing(false);
@@ -234,7 +256,12 @@ export default function App() {
     if (compact) setLayers(false);
     setAction((previous) => ({ kind: "locate", id, nonce: previous.nonce + 1 }));
   };
+  const chooseManually = (id: string) => {
+    clearShared();
+    choose(id);
+  };
   const switchMode = (mode: Mode) => {
+    clearShared();
     completed.close();
     setSelected(null);
     previousSelection.current = null;
@@ -255,12 +282,29 @@ export default function App() {
     setRegion(id);
     setAction(previous=>({kind:'overview',nonce:previous.nonce+1}));
   };
+  const changeRegion = (id: RegionId) => {
+    clearShared();
+    selectRegion(id);
+  };
+  const openSharedLocation = useEffectEvent(() => {
+    const next = readSharedAircraft(location.hash);
+    setShared(next);
+    if (next.phase === "pending" && supportsSharedRegion(next.aircraft.region)) {
+      selectRegion(next.aircraft.region);
+      feed.setMode("live");
+    }
+  });
+  useEffect(() => {
+    const onHashChange = () => openSharedLocation();
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
   const regionPicker = (mobile:boolean) => (
     <div className={mobile?'mobile-region-picker':'region-picker'}>
       <select aria-label={mobile?'Map region':'Airspace region'} value={regionChoice} disabled={feed.mode!=='live'||!httpFeedUrl||follow}
         onChange={event=>{
           const choice=event.target.value as RegionChoice;
-          selectRegion(choice==='malaysia'?defaultMalaysiaRegion:choice);
+          changeRegion(choice==='malaysia'?defaultMalaysiaRegion:choice);
           if(choice==='malaysia')setAirportPickerOpen(true);
         }}>
         {Object.entries(regionChoices).map(([key,name])=><option key={key} value={key}>{name}{mobile?'':' airspace'}</option>)}
@@ -272,12 +316,14 @@ export default function App() {
     </div>
   );
   const camera = (kind: Exclude<CameraAction["kind"], "locate">, id?: string) => {
+    clearShared();
     setFollow(false);
     if (kind === "overview" || kind === "place" || kind === "pin" || kind === "airport") setView("overhead");
     if (kind === "runway") {completed.close();setRegion("singapore");setSelected(null);setView("3d");}
     setAction((previous) => ({ kind:kind==='overview'&&showNationwideWind?'wind-overview':kind, id, nonce: previous.nonce + 1 }));
   };
   const changeWindOverview=(enabled:boolean)=>{
+    clearShared();
     setWindOverview(enabled);
     setFollow(false);
     setPlacing(false);
@@ -297,6 +343,54 @@ export default function App() {
   const upstream = reported && feed.mode==='live'
     ? {...reported,upstream_state:effectiveUpstreamState(reported,feed.transport,feed.now)} : reported;
   const unavailable = !upstream || upstream.upstream_state === "unavailable";
+  const currentLiveFeed = feed.mode === "live" && upstream?.mode === "live" &&
+    (upstream.upstream_state === "healthy" || upstream.upstream_state === "degraded");
+  const shareable = chosen && currentLiveFeed ? createSharedAircraft(region, chosen, feed.now) : null;
+  const locateShared = useEffectEvent(chooseFromTraffic);
+  useEffect(() => {
+    if (shared.phase !== "pending") return;
+
+    const snapshot = feed.snapshot;
+    const awaitingFirstReport = snapshot?.sequence === 0 && !snapshot.status.error_code &&
+      snapshot.status.last_success === null;
+    const waiting = feed.transport === "connecting" || feed.transport === "paused" || awaitingFirstReport;
+    if (!supportsSharedRegion(shared.aircraft.region) || feed.mode !== "live" || (!currentLiveFeed && !waiting)) {
+      setShared({ phase: "unavailable" });
+      return;
+    }
+    if (!currentLiveFeed || !snapshot || region !== shared.aircraft.region) return;
+
+    const now = feed.getNow();
+    const timing = aircraftShareTime(shared.aircraft, now * 1000);
+    if (timing !== "current") {
+      setShared({ phase: timing });
+      return;
+    }
+
+    const lateSnapshot = Math.floor(snapshot.server_time * 1000) < shared.aircraft.observedAt;
+    const match = lateSnapshot ? { phase: "behind" } as const : findSharedAircraft(shared.aircraft, snapshot.tracks, now);
+    if (match.phase === "found") {
+      setShared({ phase: "idle" });
+      locateShared(match.track.id);
+    } else if (match.phase === "missing") {
+      setShared({ phase: "missing" });
+    } else if (shared.firstLagAt === null) {
+      setShared({ ...shared, firstLagAt: performance.now() });
+    } else if (performance.now() - shared.firstLagAt >= shareLookupMs) {
+      setShared({ phase: lateSnapshot ? "unavailable" : "missing" });
+    }
+  }, [shared, currentLiveFeed, feed.snapshot, feed.transport, feed.mode, feed.now, feed.getNow, region]);
+  const showCurrentTraffic = () => {
+    clearShared();
+    completed.close();
+    setObserverOpen(false);
+    setLayers(false);
+    setActivePanel("traffic");
+    requestAnimationFrame(() => document.querySelector<HTMLInputElement>('input[aria-label="Search aircraft"]')?.focus());
+  };
+  const onMapGesture = (event: React.SyntheticEvent) => {
+    if (shared.phase === "pending" && event.target instanceof HTMLCanvasElement) clearShared();
+  };
   const lastAge =
     upstream?.newest_position_time != null
       ? Math.max(0, Math.floor(feed.now - upstream.newest_position_time))
@@ -348,7 +442,7 @@ export default function App() {
           </button>
         </div>
       </header>
-      <main className="workspace">
+      <main className="workspace" onPointerDownCapture={onMapGesture} onWheelCapture={onMapGesture}>
         <Suspense fallback={null}>
           <MapScene
             journey={!follow && view !== "sky" ? journey : null}
@@ -380,7 +474,7 @@ export default function App() {
             geometry={geometry}
             action={action}
             getNow={feed.getNow}
-            onSelect={choose}
+            onSelect={chooseManually}
             onError={setMapError}
             onReady={() => setMapReady(true)}
             onUnavailable={() => {
@@ -395,7 +489,7 @@ export default function App() {
           <a className="rainviewer-credit" href={rainViewerCreditUrl} target="_blank" rel="noreferrer">Weather data by RainViewer</a>}
         {follow && replay}
         {!follow&&regionPicker(true)}
-        {airportPickerOpen&&region!=='singapore'&&region!=='tokyo'&&<MalaysiaAirportPicker active={region} onSelect={selectRegion} onDismiss={()=>setAirportPickerOpen(false)}/>}
+        {airportPickerOpen&&region!=='singapore'&&region!=='tokyo'&&<MalaysiaAirportPicker active={region} onSelect={changeRegion} onDismiss={()=>setAirportPickerOpen(false)}/>}
         <nav className="rail" aria-label="Primary navigation">
           <button
             className={`rail-button ${trafficOpen && !observerOpen ? "active" : ""}`}
@@ -446,7 +540,7 @@ export default function App() {
             <Layers3 size={20} />
             <span>Layers</span>
           </button>
-          <button className={`rail-button ${trafficOpen && observerOpen?'active':''}`} aria-label="My location" onClick={event=>{completed.close();panelTrigger.current=event.currentTarget;setRegion("singapore");setSelected(null);setFollow(false);setObserverOpen(true);setActivePanel("traffic")}}><MapPin size={20}/><span>My spot</span></button>
+          <button className={`rail-button ${trafficOpen && observerOpen?'active':''}`} aria-label="My location" onClick={event=>{clearShared();completed.close();panelTrigger.current=event.currentTarget;setRegion("singapore");setSelected(null);setFollow(false);setObserverOpen(true);setActivePanel("traffic")}}><MapPin size={20}/><span>My spot</span></button>
           <div className="rail-bottom">
             <button
               className="rail-button"
@@ -504,7 +598,7 @@ export default function App() {
               onPin={placePin} onPlace={()=>{setPlacing(true);setActivePanel("collapsed");camera('place')}} onCancel={()=>setPlacing(false)}
               onRemove={()=>{setObserver(null);setPlacing(false);if(view==='sky')setView('overhead')}} onCenter={()=>camera('pin')}
               onSky={()=>{setFollow(false);setView(view==='sky'?'overhead':'sky')}} onAim={setSkyAim}
-              onLook={track=>{if(!observer)return;const target=relativeAircraft(observer,track.latest);if(target.elevation===null)return;choose(track.id);setSkyAim({heading:target.bearing,pitch:target.elevation});setView('sky')}}/>}
+              onLook={track=>{if(!observer)return;const target=relativeAircraft(observer,track.latest);if(target.elevation===null)return;chooseManually(track.id);setSkyAim({heading:target.bearing,pitch:target.elevation});setView('sky')}}/>}
             <TrafficList
               hidden={!trafficOpen || observerOpen || follow}
               radius={activeRegion.radius}
@@ -514,7 +608,7 @@ export default function App() {
               sources={upstream?.sources}
               tracks={tracks}
               selected={selected}
-              onSelect={chooseFromTraffic}
+              onSelect={id => { clearShared(); chooseFromTraffic(id); }}
               now={feed.now}
               mode={feed.mode}
               query={query}
@@ -578,6 +672,12 @@ export default function App() {
             </button>
           </div>
         </div>
+        {shared.phase !== "idle" && (
+          <div className="shared-aircraft-notice panel">
+            <p role="status">{shareNotice[shared.phase]}</p>
+            <button type="button" className="aircraft-share-button" onClick={showCurrentTraffic}>View current traffic</button>
+          </div>
+        )}
         {feed.mode !== "live" && (
           <div className="simulation-banner">
             <span className="tiny-dot" />
@@ -638,6 +738,7 @@ export default function App() {
             className={`view-button ${view === "3d" ? "active" : ""}`}
             onClick={() => {
               setFollow(false);
+              clearShared();
               setView(view === "3d" ? "overhead" : "3d");
             }}
           >
@@ -706,6 +807,7 @@ export default function App() {
             now={feed.now}
             follow={follow}
             followAvailable={mapReady&&followSample(chosen,feed.now)!==null}
+            shareUrl={shareable ? aircraftShareUrl(shareable, location) : undefined}
             onFollow={() => {setPlacing(false);setLayers(false);setFollowCamera({...defaultFollowCamera});setFollow(true)}}
             onClose={() => {
               setSelected(null);

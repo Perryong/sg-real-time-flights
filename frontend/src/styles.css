@@ -2222,3 +2222,77 @@ input {
     overflow: auto;
   }
 }
+
+.aircraft-share {
+  margin: 10px 0;
+}
+.aircraft-share-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 38px;
+  padding: 6px 11px;
+  border: 1px solid #526b55;
+  border-radius: 5px;
+  background: #233628;
+  color: #d9f7a9;
+  font-size: 12px;
+  font-weight: 650;
+}
+.aircraft-share-button:hover {
+  background: #314a37;
+}
+.aircraft-share-copy {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 8px;
+  margin-top: 8px;
+}
+.aircraft-share-copy input {
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid #526b55;
+  border-radius: 5px;
+  background: #14232c;
+  color: #d9e9ef;
+  font-size: 12px;
+}
+.aircraft-share-copy [role="status"] {
+  grid-column: 1 / -1;
+  color: #b9cbd4;
+  font-size: 11px;
+}
+.aircraft-share-copy [role="status"]:not(:empty) {
+  padding-top: 8px;
+}
+.shared-aircraft-notice {
+  position: absolute;
+  top: 77px;
+  left: var(--map-content-left);
+  z-index: 7;
+  width: min(300px, calc(100% - var(--map-content-left) - 65px));
+  padding: 12px;
+  border-radius: 8px;
+  background: #14232cf5;
+  color: #d9e9ef;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.shared-aircraft-notice p {
+  margin: 0 0 8px;
+}
+.map-compact .shared-aircraft-notice {
+  top: 60px;
+  left: calc(var(--rail-width) + var(--drawer-edge));
+  width: min(300px, calc(100% - var(--rail-width) - var(--drawer-edge) - 51px));
+  z-index: 10;
+}
+.map-compact .aircraft-share-button {
+  min-height: 44px;
+}
+@media (max-height: 700px) and (orientation: portrait) {
+  .map-compact .shared-aircraft-notice {
+    top: 105px;
+  }
+}

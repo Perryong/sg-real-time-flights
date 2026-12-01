@@ -25,9 +25,13 @@ const regions:{singapore:Region;tokyo:Region}={
  singapore:{name:'Singapore',country:'Singapore',lat:1.3644,lon:103.9915,radius:500},
  tokyo:{name:'Tokyo',country:'Japan',lat:35.5494,lon:139.7798,radius:200},
 };
-const malaysiaRegions=new Map(malaysiaAirports.map(airport=>[
+const malaysiaRegions=new Map<string,Region>(malaysiaAirports.map(airport=>[
  malaysiaRegion(airport),{name:airport.name,country:'Malaysia',lat:airport.lat,lon:airport.lon,radius:200,airport},
 ]));
+
+export function isRegionId(id:string|null): id is RegionId {
+ return id==='singapore'||id==='tokyo'||(id!==null&&malaysiaRegions.has(id));
+}
 
 export function getRegion(id:RegionId):Region {
  if(id==='singapore'||id==='tokyo')return regions[id];

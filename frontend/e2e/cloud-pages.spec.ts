@@ -1,6 +1,7 @@
-import {expect} from '@playwright/test';
+import {expect,type Page} from '@playwright/test';
 import fs from 'node:fs';
 import {test} from './hostedFixtures';
+import {mapTile} from './mapTile';
 import type {Snapshot} from '../src/data/types';
 
 const fixture: {frames: Snapshot[]} = JSON.parse(fs.readFileSync('../tests/fixtures/scenarios/changi-demo.json','utf8'));
@@ -71,4 +72,95 @@ test('finds and selects live aircraft by passenger flight number', {tag: '@passe
   await expect(details.getByRole('heading', {name: 'SIA442', exact: true})).toBeVisible();
   await expect(details.getByRole('link', {name: 'Check flight status on Google'}))
     .toHaveAttribute('href', /^https:\/\/www\.google\.com\/search\?q=SQ442\+flight\+status\+/);
+});
+
+
+async function serveSharedAircraft(page: Page, address: string, readingAt: number) {
+  let sequence = 0;
+  await page.route('https://tilecache.rainviewer.com/v2/coverage/**',route => route.fulfill({contentType:'image/png',body:mapTile}));
+  await page.route('**/api/journey/usual?callsign=MAS123',route => route.fulfill({
+    json:{callsign:'MAS123',origin:null,destination:null},
+    headers:{'access-control-allow-origin':'*'},
+  }));
+  await page.route('**/api/aircraft*', route => {
+    const requestedRegion = new URL(route.request().url()).searchParams.get('region');
+    const time = Date.now() / 1000;
+    const frame = structuredClone(fixture.frames[0]);
+    Object.assign(frame, {mode:'live', sequence:++sequence, scenario_time:null, server_time:time});
+    Object.assign(frame.status, {mode:'live', upstream_state:'healthy', last_success:time, newest_position_time:readingAt});
+    const [track] = frame.tracks;
+    track.id = 'live:icao24:' + address;
+    Object.assign(track.latest, {
+      id:track.id, mode:'live', provider_id:address, callsign:'MAS123', registration:address === '750123' ? '9M-MAA' : '9M-MBB',
+      lat:3.03, lon:101.64, ground:false, alt_baro_m:3500, alt_geom_m:3500, timestamp_quality:'derived', position_time:readingAt, provider_time:readingAt, receipt_time:readingAt,
+    });
+    track.history = [track.latest];
+    frame.tracks = requestedRegion === 'my-wmkk' ? [track] : [];
+    return route.fulfill({json:frame,
+      headers:{'access-control-allow-origin':'*','x-response-time':String(time),'access-control-expose-headers':'X-Response-Time'}});
+  });
+}
+
+test('a shared link selects the same aircraft in a fresh browser', {tag:'@share-aircraft'}, async ({page,browser,baseURL}) => {
+  const readingAt = Date.now() / 1000 - 5;
+  await serveSharedAircraft(page,'750123',readingAt);
+  await page.addInitScript(() => Object.defineProperty(navigator,'share',{value:undefined}));
+  await page.goto('./');
+  await page.getByLabel('Airspace region',{exact:true}).selectOption('malaysia');
+  await page.keyboard.press('Escape');
+  const row = page.getByRole('button',{name:'Select MAS123',exact:true});
+  await row.click();
+  const senderDetails = page.getByRole('region',{name:'Selected aircraft details'});
+  const share = senderDetails.getByRole('button',{name:'Share this aircraft',exact:true});
+  await expect(share).toBeVisible();
+  await share.click();
+  const link = await page.getByRole('textbox',{name:'Aircraft link',exact:true}).inputValue();
+  expect(new URL(link).pathname).toBe('/sg-real-time-flights/');
+  await page.context().grantPermissions(['clipboard-read','clipboard-write'],{origin:new URL(link).origin});
+  await senderDetails.getByRole('button',{name:'Copy link',exact:true}).click();
+  await expect(senderDetails.getByText('Link copied.',{exact:true})).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(link);
+
+  const otherBrowser = await browser.newContext({baseURL,viewport:{width:1440,height:900},serviceWorkers:'block'});
+  try {
+    await otherBrowser.route('https://tile.openstreetmap.org/**',route => route.fulfill({contentType:'image/png',body:mapTile}));
+    await otherBrowser.route('https://tiles.maps.eox.at/**',route => route.fulfill({contentType:'image/png',body:mapTile}));
+    await otherBrowser.route('https://fonts.googleapis.com/**',route => route.fulfill({contentType:'text/css',body:''}));
+    const recipient = await otherBrowser.newPage();
+    await serveSharedAircraft(recipient,'750123',readingAt);
+    await recipient.clock.setFixedTime(new Date(Date.now() - 30_000));
+    await recipient.goto(link);
+    const details = recipient.getByRole('region',{name:'Selected aircraft details'});
+    await expect(details.getByRole('heading',{name:'MAS123',exact:true})).toBeVisible();
+    await expect(details.getByText('9M-MAA',{exact:false}).first()).toBeVisible();
+    await expect(recipient.getByLabel('Airspace region',{exact:true})).toHaveValue('malaysia');
+    await expect(recipient.getByRole('button',{name:'Select MAS123',exact:true})).toHaveClass(/\bselected\b/);
+    await expect(recipient.locator('.cesium-widget canvas')).toBeVisible();
+    await recipient.close();
+
+    const reusedCallsign = await otherBrowser.newPage();
+    await serveSharedAircraft(reusedCallsign,'750456',readingAt);
+    await reusedCallsign.goto(link);
+    const recovery = reusedCallsign.getByRole('button',{name:'View current traffic',exact:true});
+    await expect(recovery).toBeVisible();
+    await expect(reusedCallsign.getByText('This aircraft is no longer in view.',{exact:true})).toBeVisible();
+    await expect(reusedCallsign.getByRole('region',{name:'Selected aircraft details'})).toHaveCount(0);
+    await recovery.click();
+    await expect(reusedCallsign.getByRole('button',{name:'Select MAS123',exact:true})).toBeVisible();
+    expect(new URL(reusedCallsign.url()).hash).toBe('');
+    await reusedCallsign.close();
+
+    const expired = await otherBrowser.newPage();
+    await serveSharedAircraft(expired,'750123',readingAt);
+    const expiredLink = new URL(link);
+    const sharedObservation = new URLSearchParams(expiredLink.hash.slice(1));
+    sharedObservation.set('at',String(Math.floor((readingAt - 901) * 1000)));
+    expiredLink.hash = sharedObservation.toString();
+    await expired.goto(expiredLink.href);
+    await expect(expired.getByText(/link has expired/i)).toBeVisible();
+    await expect(expired.getByRole('button',{name:'View current traffic',exact:true})).toBeVisible();
+    await expect(expired.getByRole('region',{name:'Selected aircraft details'})).toHaveCount(0);
+  } finally {
+    await otherBrowser.close();
+  }
 });
