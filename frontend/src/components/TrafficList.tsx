@@ -7,13 +7,19 @@ import {
   ArrowDownRight,
   Search,
 } from "lucide-react";
-import type { Track, Mode, FeedStatus, Observation } from "../data/types";
+import type { Track, Mode, FeedStatus } from "../data/types";
 import ProviderCredits from "./ProviderCredits";
-import {useState} from "react";
 import {changiIntent,intentLabel,routeFor} from "../data/routes";
 import {OfficialBoards} from "./RouteDetails";
 import { freshness } from "../data/freshness";
-import { compactFlightIdentifier, flightIdentity } from "../data/flightIdentity";
+import type { ChangiTrafficView, TrafficFilter } from "../data/trafficFilters";
+
+const changiViews = [
+  ["inbound", "Likely arrivals"],
+  ["outbound", "Likely departures"],
+  ["nearby", "Nearby traffic"],
+] as const satisfies ReadonlyArray<readonly [ChangiTrafficView, string]>;
+
 interface Props {
   compact?: boolean;
   hidden?: boolean;
@@ -23,40 +29,25 @@ interface Props {
   radius?:number;
   sources?: FeedStatus["sources"];
   tracks: Track[];
+  visibleTracks: Track[];
+  changiTraffic?: { view: ChangiTrafficView; onChange: (view: ChangiTrafficView) => void };
   selected: string | null;
   onSelect: (id: string) => void;
   now: number;
   mode: Mode;
   query: string;
   setQuery: (v: string) => void;
-  filter: string;
-  setFilter: (v: string) => void;
+  filter: TrafficFilter;
+  setFilter: (v: TrafficFilter) => void;
   onDemo: () => void;
   unavailable: boolean;
 }
 
-function matchesAircraft(o: Observation, query: string) {
-  if (`${o.callsign ?? ""} ${o.provider_id} ${o.registration ?? ""}`.toLowerCase().includes(query.toLowerCase())) {
-    return true;
-  }
-  const flightNumber = compactFlightIdentifier(query);
-  return flightNumber !== "" && (
-    compactFlightIdentifier(o.callsign ?? "") === flightNumber ||
-    (o.mode === "live" && flightIdentity(o)?.passengerNumber === flightNumber)
-  );
-}
-
 export default function TrafficList(p: Props) {
-  const [direction,setDirection]=useState("all");
   if (p.hidden) return null;
   const live = p.mode === "live";
   const regionalAirport=p.airportCodes!==undefined;
-  const filtered = p.tracks.filter(
-    (t) =>
-      (p.isChangi===false || p.mode !== "live" || direction === "all" || changiIntent(t.latest,p.now) === direction) &&
-      (p.filter === "all" || (p.filter === "airborne" && t.latest.ground === false)) &&
-      matchesAircraft(t.latest, p.query),
-  );
+  const { changiTraffic, visibleTracks } = p;
   const summary = (
       <div className="summary-grid">
         <div>
@@ -89,6 +80,15 @@ export default function TrafficList(p: Props) {
         <span className="tiny-dot" /> {regionalAirport?[p.airportCodes,`${p.radius} km around this airport`].filter(Boolean).join(' · '):p.isChangi===false?"Regional coverage · not worldwide":"WSSS · Singapore Changi International"}
       </div>
       {!p.compact && summary}
+      {changiTraffic && (
+        <div className="tabs changi-traffic-views" role="group" aria-label="Changi traffic">
+          {changiViews.map(([view, label]) => (
+            <button type="button" key={view} aria-pressed={changiTraffic.view === view} onClick={() => changiTraffic.onChange(view)}>
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="traffic-tools">
         <label className="panel-search">
           <Search size={15} />
@@ -105,7 +105,7 @@ export default function TrafficList(p: Props) {
           <div className="flight-filter-options">
             {p.compact && summary}
             <div className="tabs" aria-label="Traffic filter">
-              {[["all", "All aircraft"], ["airborne", "Airborne"]].map(([filter, label]) => (
+              {([["all", "All aircraft"], ["airborne", "Airborne"]] as const).map(([filter, label]) => (
                 <button
                   key={filter}
                   className={p.filter === filter ? "active" : ""}
@@ -116,29 +116,19 @@ export default function TrafficList(p: Props) {
                 </button>
               ))}
             </div>
-            {p.mode === "live" && p.isChangi !== false && <div className="direction-controls">
-              <label>Changi direction
-                <select aria-label="Changi direction" value={direction} onChange={e => setDirection(e.target.value)}>
-                  <option value="all">All directions</option>
-                  <option value="inbound">Inbound to SIN (likely)</option>
-                  <option value="outbound">Outbound from SIN (likely)</option>
-                  <option value="unknown">Unknown / other</option>
-                </select>
-              </label>
-              <OfficialBoards />
-            </div>}
           </div>
         </details>
       </div>
+      {changiTraffic && <OfficialBoards />}
       <div className="list-caption">
-        <span>{filtered.length} AIRCRAFT</span>
+        <span>{visibleTracks.length} AIRCRAFT</span>
         <span>ALTITUDE / SPEED</span>
       </div>
       <div className="traffic-scroll">
-        {filtered.map((t) => {
+        {visibleTracks.map((t) => {
           const o = t.latest,
             state = freshness(o.position_time, p.now),
-            route = routeFor(o,p.now), intent=p.isChangi!==false&&p.mode==='live'?changiIntent(o,p.now):null;
+            route = routeFor(o,p.now), intent=changiTraffic?changiIntent(o,p.now):null;
           return (
             <button
               className={`flight-row ${p.selected === t.id ? "selected" : ""}`}
@@ -187,13 +177,13 @@ export default function TrafficList(p: Props) {
             </button>
           );
         })}
-        {!filtered.length && (
+        {!visibleTracks.length && (
           <div className="empty-list">
             <span className="empty-radar">
               <Radio size={28} />
             </span>
             <h3>
-              {p.query
+              {p.query || (changiTraffic && p.tracks.length > 0 && !p.unavailable)
                 ? "No matching aircraft"
                 : p.unavailable
                   ? "Waiting for observations"

@@ -420,9 +420,12 @@ export default function MapScene(props: Props) {
             delete metrics.followOffset;
           }
           const rect = viewer.camera.computeViewRectangle();
-          metrics.visibleCount = rect
-            ? latest.current.tracks.filter(t => trackInView(rect, t)).length
-            : 0;
+          const visibleTracks = rect ? latest.current.tracks.filter(t => trackInView(rect, t)) : [];
+          metrics.visibleCount = visibleTracks.length;
+          if (metrics.visibleAircraftIds) {
+            const entities = layer.current?.entities;
+            metrics.visibleAircraftIds = visibleTracks.filter(track => entities?.has(track.id)).map(track => track.id);
+          }
         });
       }
       viewer.camera.moveEnd.addEventListener(() => {

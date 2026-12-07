@@ -164,3 +164,109 @@ test('a shared link selects the same aircraft in a fresh browser', {tag:'@share-
     await otherBrowser.close();
   }
 });
+
+
+const changiTraffic = [
+  {callsign:'TGW457', hex:'76b101', lat:2.95, course:180, origin:'WMKK', destination:'WSSS', ground:false},
+  {callsign:'MAS602', hex:'750102', lat:2.55, course:0, origin:'WSSS', destination:'WMKK', ground:false},
+  {callsign:'APG514', hex:'8a0103', lat:0.41, course:180, origin:'WMKK', destination:'WIII', ground:false},
+  {callsign:'SIA402', hex:'76c104', lat:1.38, course:0, origin:'WSSS', destination:'OMDB', ground:true},
+] as const;
+type ChangiFlight = typeof changiTraffic[number];
+const aircraftId = (flight: ChangiFlight) => 'live:icao24:' + flight.hex;
+
+async function serveChangiTraffic(page: Page) {
+  const at = Date.now() / 1000;
+  await page.clock.setFixedTime(new Date(at * 1000));
+  await page.addInitScript(() => {
+    window.__changiBenchmark = {frames:[], ready:false, failed:false, lastRender:0, aircraftCount:0, visibleCount:0, visibleAircraftIds:[]};
+  });
+  const frame = structuredClone(fixture.frames[0]);
+  Object.assign(frame,{mode:'live', scenario_time:null, server_time:at});
+  Object.assign(frame.status,{mode:'live', upstream_state:'healthy', last_success:at, newest_position_time:at - 3});
+  frame.tracks = changiTraffic.map(flight => {
+    const track = structuredClone(fixture.frames[0].tracks[0]);
+    track.id = aircraftId(flight);
+    Object.assign(track.latest,{
+      id:track.id, mode:'live', provider:'flyitalyadsb', provider_id:flight.hex, callsign:flight.callsign,
+      lat:flight.lat, lon:103.9915, track_deg:flight.course, ground:flight.ground, speed_mps:flight.ground ? 12 : 130,
+      alt_baro_m:flight.ground ? 0 : 3000, alt_geom_m:flight.ground ? 0 : 3000,
+      position_time:at - 3, provider_time:at - 3, receipt_time:at - 3,
+      route:{provider:'flyitalyadsb',callsign:flight.callsign,origin:flight.origin,destination:flight.destination,
+        origin_iata:null,destination_iata:null,observed_count:3,
+        last_seen_day:new Date((at - 86400) * 1000).toISOString().slice(0,10),retrieved_at:at - 4},
+    });
+    track.history = [track.latest];
+    return track;
+  });
+  await page.route('**/api/aircraft',route => route.fulfill({json:frame,
+    headers:{'access-control-allow-origin':'*','x-response-time':String(at),'access-control-expose-headers':'X-Response-Time'}}));
+  await page.route('**/api/journey?*',route => route.fulfill({status:503,json:{},headers:{'access-control-allow-origin':'*'}}));
+}
+
+for (const form of ['desktop','phone'] as const) {
+  const phone = form === 'phone';
+  test.describe(`Changi traffic on ${form}`, () => {
+    test.use({viewport:phone ? {width:390,height:844} : {width:1440,height:900},hasTouch:phone,isMobile:phone,reducedMotion:'reduce'});
+    test('keeps map aircraft aligned with the selected traffic view', {tag:'@changi-traffic'}, async ({page},testInfo) => {
+      await serveChangiTraffic(page);
+      await page.goto('./');
+      const sidebar = page.getByRole('region',{name:'Aircraft list'});
+      const panelTraffic = page.getByRole('group',{name:'Map panels'}).getByRole('button',{name:'Traffic',exact:true});
+      const click = (element: ReturnType<Page['getByRole']>) => phone ? element.tap() : element.click();
+      if (!(await sidebar.isVisible())) await click(panelTraffic);
+      const tab = (name: string) => sidebar.getByRole('group',{name:'Changi traffic'}).getByRole('button',{name,exact:true});
+      const rows = sidebar.getByRole('button',{name:/^Select /});
+      const arrives = sidebar.getByRole('link',{name:'Official Changi arrivals'});
+      const departs = sidebar.getByRole('link',{name:'Official Changi departures'});
+      const [inbound,outbound,overflight] = changiTraffic;
+
+      async function expectSameFlights(flights: readonly ChangiFlight[]) {
+        await expect(rows).toHaveCount(flights.length);
+        for (const flight of flights) {
+          await expect(sidebar.getByRole('button',{name:'Select '+flight.callsign,exact:true})).toBeVisible();
+        }
+        await expect.poll(() => page.evaluate(() => {
+          const map = window.__changiBenchmark;
+          return { count:map?.aircraftCount, ids:map?.visibleAircraftIds?.toSorted() };
+        }), {timeout:20000}).toEqual({count:flights.length,ids:flights.map(aircraftId).sort()});
+      }
+
+      await expect(tab('Nearby traffic')).toHaveAttribute('aria-pressed','true');
+      await expect(arrives).toBeVisible();
+      await expect(arrives).toHaveAttribute('href','https://www.changiairport.com/en/fly/flight-information/arrivals.html');
+      await expect(departs).toBeVisible();
+      await expect(departs).toHaveAttribute('href','https://www.changiairport.com/en/fly/flight-information/departures.html');
+      await expectSameFlights(changiTraffic);
+
+      await click(tab('Likely arrivals'));
+      await expect(tab('Likely arrivals')).toHaveAttribute('aria-pressed','true');
+      await expectSameFlights([inbound]);
+
+      await click(tab('Likely departures'));
+      await expect(tab('Likely departures')).toHaveAttribute('aria-pressed','true');
+      await expectSameFlights([outbound]);
+      const image = testInfo.outputPath(`changi-traffic-${form}.png`);
+      await page.screenshot({path:image});
+      await testInfo.attach(`changi-traffic-${form}`,{path:image,contentType:'image/png'});
+      const selected = page.getByRole('region',{name:'Selected aircraft details'});
+      await click(sidebar.getByRole('button',{name:'Select '+outbound.callsign,exact:true}));
+      await expect(selected.getByRole('heading',{name:outbound.callsign,exact:true})).toBeVisible();
+      if (!(await sidebar.isVisible())) await click(panelTraffic);
+      await click(tab('Likely arrivals'));
+      await expectSameFlights([inbound]);
+      await expect(selected).toHaveCount(0);
+
+      await click(tab('Nearby traffic'));
+      await expectSameFlights(changiTraffic);
+      const search = sidebar.getByRole('textbox',{name:'Search aircraft'});
+      await search.fill(overflight.callsign);
+      await expectSameFlights([overflight]);
+      await search.clear();
+      const airborne = sidebar.getByRole('button',{name:'Airborne',exact:true});
+      if (!(await airborne.isVisible())) await click(sidebar.getByText('Flight filters',{exact:true}));
+      await click(airborne);
+      await expectSameFlights([inbound,outbound,overflight]);
+    });
+  });
+}

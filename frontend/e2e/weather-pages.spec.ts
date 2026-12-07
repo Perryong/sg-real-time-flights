@@ -173,6 +173,8 @@ test.describe('responsive map panels', () => {
   const weather = page.getByRole('region', {name:'Weather layers'});
   const search = traffic.getByRole('textbox', {name:'Search aircraft'});
   const filters = traffic.getByText('Flight filters', {exact:true});
+  const nearby = traffic.getByRole('button', {name:'Nearby traffic',exact:true});
+  const airborne = traffic.getByRole('button', {name:'Airborne',exact:true});
   const row = traffic.getByRole('button', {name:'Select WEATHER TEST',exact:true});
   const ground = traffic.getByRole('button', {name:'Select WEATHER GROUND',exact:true});
   const wind = weather.getByRole('button', {name:'Wind',exact:true});
@@ -194,10 +196,9 @@ test.describe('responsive map panels', () => {
   }
   await expect(ground).toBeVisible();
   await filters.tap();
-  await traffic.getByRole('button', {name:'Airborne',exact:true}).tap();
+  await airborne.tap();
   await expect(ground).toHaveCount(0);
-  const direction = traffic.getByLabel('Changi direction');
-  await direction.selectOption('unknown');
+  await expect(nearby).toHaveAttribute('aria-pressed','true');
   await search.fill('WEATHER');
   await filters.tap();
   await row.tap();
@@ -257,12 +258,13 @@ test.describe('responsive map panels', () => {
    await expect(search).toHaveValue('WEATHER');
    await expect(row).toHaveClass(/\bselected\b/);
    await expect(ground).toHaveCount(0);
-   if (!(await direction.isVisible())) {
+   await expect(nearby).toHaveAttribute('aria-pressed','true');
+   if (!(await airborne.isVisible())) {
     await filters.click();
-    await expect(direction).toHaveValue('unknown');
+    await expect(airborne).toHaveClass(/\bactive\b/);
     await filters.click();
    } else {
-    await expect(direction).toHaveValue('unknown');
+    await expect(airborne).toHaveClass(/\bactive\b/);
    }
    if (width === 390 || width === 1440) await page.screenshot({path:testInfo.outputPath(`${width}x${height}-traffic.png`)});
    await weatherButton.tap();
