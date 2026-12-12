@@ -42,6 +42,7 @@ import { CompletedFlightsPanel } from "./journey/CompletedFlightsPanel";
 import { useCompletedJourney, useJourney, useUsualRoute } from "./hooks/useJourney";
 import { useTraffic } from "./hooks/useTraffic";
 import { freshness, effectiveUpstreamState } from "./data/freshness";
+import { filterTraffic, type ChangiTrafficView, type TrafficFilter } from "./data/trafficFilters";
 import { aircraftShareTime, aircraftShareUrl, createSharedAircraft, findSharedAircraft, readSharedAircraft } from "./data/sharedAircraft";
 import type { Airport, Mode, Track } from "./data/types";
 
@@ -90,6 +91,7 @@ export default function App() {
   };
   const [airportPickerOpen,setAirportPickerOpen]=useState(false);
   const feed = useTraffic(region);
+  const singaporeLive = feed.mode === "live" && region === "singapore";
   const activeRegion=getRegion(feed.mode==='live'?region:'singapore');
   const malaysiaAirport=activeRegion.airport;
   const regionChoice:RegionChoice=region==='singapore'||region==='tokyo'?region:'malaysia';
@@ -129,7 +131,8 @@ export default function App() {
     [selected, setSelected] = useState<string | null>(null),
     [follow, setFollow] = useState(false),
     [query, setQuery] = useState(""),
-    [filter, setFilter] = useState("all"),
+    [filter, setFilter] = useState<TrafficFilter>("all"),
+    [changiView, setChangiView] = useState<ChangiTrafficView>("nearby"),
     [night, setNight] = useState(true),
     [view, setView] = useState<"overhead" | "3d" | "sky">("overhead"),
     [trails, setTrails] = useState(true),
@@ -175,7 +178,16 @@ export default function App() {
       ) ?? [],
     [feed.snapshot, bucket],
   );
+  const trafficView = singaporeLive ? changiView : "nearby";
+  const intentNow = trafficView === "nearby" ? bucket : feed.now;
+  const visibleTracks = useMemo(
+    () => filterTraffic(tracks, { view: trafficView, filter, query, now: intentNow }),
+    [tracks, trafficView, filter, query, intentNow],
+  );
+  const filterChangiMap = singaporeLive && !follow && !observerOpen;
+  const sceneTracks = filterChangiMap ? visibleTracks : tracks;
   const chosen = tracks.find((t) => t.id === selected);
+  const selectionFiltered = filterChangiMap && !!chosen && !visibleTracks.includes(chosen);
   if (chosen) previousSelection.current = chosen;
   const journeyTrack = selected && previousSelection.current?.id === selected ? previousSelection.current : null;
   const history = useJourney(journeyTrack, region === "singapore", feed.getNow, !!chosen);
@@ -221,6 +233,9 @@ export default function App() {
   useEffect(() => {
     if (lost) setFollow(false);
   }, [lost]);
+  useEffect(() => {
+    if (selectionFiltered) setSelected(null);
+  }, [selectionFiltered]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -346,7 +361,14 @@ export default function App() {
   const currentLiveFeed = feed.mode === "live" && upstream?.mode === "live" &&
     (upstream.upstream_state === "healthy" || upstream.upstream_state === "degraded");
   const shareable = chosen && currentLiveFeed ? createSharedAircraft(region, chosen, feed.now) : null;
-  const locateShared = useEffectEvent(chooseFromTraffic);
+  const locateShared = useEffectEvent((id: string) => {
+    if (singaporeLive && !visibleTracks.some(track => track.id === id)) {
+      setChangiView("nearby");
+      setFilter("all");
+      setQuery("");
+    }
+    chooseFromTraffic(id);
+  });
   useEffect(() => {
     if (shared.phase !== "pending") return;
 
@@ -445,7 +467,7 @@ export default function App() {
       <main className="workspace" onPointerDownCapture={onMapGesture} onWheelCapture={onMapGesture}>
         <Suspense fallback={null}>
           <MapScene
-            journey={!follow && view !== "sky" ? journey : null}
+            journey={!follow && !selectionFiltered && view !== "sky" ? journey : null}
             journeySelectedTime={journeyTime}
             journeyLocateRequest={journeyLocateRequest}
             journeyFitRequest={fitRequest.id === journey?.id ? fitRequest.nonce : undefined}
@@ -465,8 +487,8 @@ export default function App() {
             skyAim={skyAim}
             onPin={placePin}
             airport={malaysiaAirport?null:airport}
-            tracks={tracks}
-            selected={selected}
+            tracks={sceneTracks}
+            selected={selectionFiltered ? null : selected}
             follow={follow}
             night={night}
             view={view}
@@ -607,6 +629,8 @@ export default function App() {
               isChangi={feed.mode!=='live'||region==='singapore'}
               sources={upstream?.sources}
               tracks={tracks}
+              visibleTracks={visibleTracks}
+              changiTraffic={singaporeLive ? { view: changiView, onChange: setChangiView } : undefined}
               selected={selected}
               onSelect={id => { clearShared(); chooseFromTraffic(id); }}
               now={feed.now}
@@ -800,7 +824,7 @@ export default function App() {
           state={completed.state}
           onSearch={completed.search} onOpenLeg={completed.openLeg} onBack={completed.back} onClose={closeCompleted}
         >{journeyPanel}</CompletedFlightsPanel>}
-        {chosen && !follow && view!=='sky' && (
+        {chosen && !follow && !selectionFiltered && view!=='sky' && (
           <AircraftDetails
             isChangi={activeRegion.name==='Singapore'}
             track={chosen}
@@ -858,7 +882,7 @@ export default function App() {
             </div>
             <span className="stat-divider" />
             {view!=='sky'&&<div>
-              <strong>{Math.min(inView, tracks.length)}</strong>
+              <strong>{Math.min(inView, sceneTracks.length)}</strong>
               <span>IN VIEW</span>
             </div>}
             <span className="stat-icon">

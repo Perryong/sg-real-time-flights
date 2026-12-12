@@ -236,8 +236,7 @@ test('historical routes filter likely Changi flights and explain evidence in 3D'
   });
   await page.routeWebSocket('**/ws/aircraft',ws=>ws.send(JSON.stringify(frame)));
   await page.goto('/');
-  const filters = page.getByText('Flight filters', {exact:true});
-  await page.getByLabel('Changi direction').selectOption('inbound');
+  await page.getByRole('button',{name:'Likely arrivals',exact:true}).click();
   await expect(page.getByRole('button',{name:'Select OUTBOUND'})).toHaveCount(0);
   await page.getByRole('button',{name:'Select INBOUND'}).click();
   const details=page.getByRole('region',{name:'Selected aircraft details'});
@@ -251,14 +250,12 @@ test('historical routes filter likely Changi flights and explain evidence in 3D'
   const traffic = page.getByRole('region', {name:'Aircraft list'});
   const trafficButton = page.getByRole('group', {name:'Map panels'}).getByRole('button', {name:'Traffic', exact:true});
   await trafficButton.click();
-  if (!(await page.getByLabel('Changi direction').isVisible())) await filters.click();
-  await page.getByLabel('Changi direction').selectOption('outbound');
+  await traffic.getByRole('button',{name:'Likely departures',exact:true}).click();
   await page.getByRole('button',{name:'Select OUTBOUND'}).click();
   await expect(details.getByRole('heading',{name:'Usual route · SIN → KUL'})).toBeVisible();
   await page.getByRole('button',{name:'Close aircraft details'}).click();
   await page.getByRole('button',{name:'Demo',exact:true}).click();
   await trafficButton.click();
   await expect(traffic).toBeVisible();
-  if (!(await page.getByRole('button', {name:'Airborne', exact:true}).isVisible())) await filters.click();
-  await expect(page.getByLabel('Changi direction')).toHaveCount(0);
+  await expect(traffic.getByRole('group',{name:'Changi traffic'})).toHaveCount(0);
 });

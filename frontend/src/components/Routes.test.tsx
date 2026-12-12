@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import React from 'react';
-import {render,screen,cleanup,fireEvent} from '@testing-library/react';
+import {render,screen,cleanup,fireEvent,within} from '@testing-library/react';
 import {afterEach,expect,it,vi} from 'vitest';
 import TrafficList from './TrafficList';
 import AircraftDetails from './AircraftDetails';
 import FollowPanel from './FollowPanel';
 import {defaultFollowCamera} from '../data/follow';
 import {track} from '../data/testHelpers';
+import {filterTraffic} from '../data/trafficFilters';
 afterEach(()=>{cleanup();vi.unstubAllGlobals()});
 const now=1795183200;
 function inbound(){
@@ -14,13 +15,13 @@ function inbound(){
  Object.assign(t.latest,{mode:'live',callsign:'SIA214',lat:2,lon:103.9915,track_deg:180,route:{provider:'flyitalyadsb',callsign:'SIA214',origin:'YPPH',destination:'WSSS',origin_iata:'PER',destination_iata:'SIN',observed_count:7,last_seen_day:'2026-11-19',retrieved_at:now}});
  return t;
 }
-const props={selected:null,onSelect:()=>{},now,query:'',setQuery:()=>{},filter:'all',setFilter:()=>{},onDemo:()=>{},unavailable:false};
+const props={selected:null,onSelect:()=>{},now,query:'',setQuery:()=>{},filter:'all' as const,setFilter:()=>{},onDemo:()=>{},unavailable:false};
+const nearby = { view: 'nearby', filter: 'all', now } as const;
 it.each(['SQ442', 'sq 442', 'SIA442', 'sia 442', '9v-sma', '76c9a1'])(
  'finds the broadcast callsign with %s', query=>{
   const aircraft=inbound();
   Object.assign(aircraft.latest,{callsign:'SIA442',registration:'9V-SMA',provider_id:'76c9a1',route:null});
-  render(<TrafficList {...props} tracks={[aircraft]} mode='live' query={query} />);
-  expect(screen.getByRole('button',{name:'Select SIA442'})).toBeTruthy();
+  expect(filterTraffic([aircraft], { ...nearby, query })).toEqual([aircraft]);
  },
 );
 it('returns every exact passenger flight match without inferring aliases from suffixes or longer numbers',()=>{
@@ -30,33 +31,53 @@ it('returns every exact passenger flight match without inferring aliases from su
   Object.assign(aircraft.latest,{mode:'live',callsign});
   return aircraft;
  });
- render(<TrafficList {...props} tracks={tracks} mode='live' query='SQ442' />);
- expect(screen.getAllByRole('button',{name:/^Select /})).toHaveLength(2);
- expect(screen.getAllByRole('button',{name:'Select SIA442'})).toHaveLength(1);
- expect(screen.getAllByRole('button',{name:'Select SIA 442'})).toHaveLength(1);
+ expect(filterTraffic(tracks, { ...nearby, query: 'SQ442' }).map(t => t.latest.callsign)).toEqual(['SIA442', 'SIA 442']);
 });
 it('does not derive passenger flight numbers from simulated callsigns or registrations',()=>{
  const simulated=track([now]);
  simulated.latest.callsign='SIA442';
  const registered=inbound();
  Object.assign(registered.latest,{callsign:'SIA442',registration:'SIA-442',route:null});
- const {rerender}=render(<TrafficList {...props} tracks={[simulated]} mode='simulated' query='SQ442' />);
- expect(screen.queryByRole('button',{name:'Select SIA442'})).toBeNull();
- rerender(<TrafficList {...props} tracks={[registered]} mode='live' query='SQ442' />);
- expect(screen.queryByRole('button',{name:'Select SIA442'})).toBeNull();
+ expect(filterTraffic([simulated, registered], { ...nearby, query: 'SQ442' })).toEqual([]);
 });
-it('filters likely Changi traffic and keeps demo independent',()=>{
- const t=inbound();const {rerender}=render(<TrafficList {...props} tracks={[t]} mode='live' />);
+it('uses route and course for likely views and retains uncertain aircraft in Nearby traffic',()=>{
+ const arrival = inbound();
+ const departure = inbound();
+ Object.assign(departure.latest, {
+  callsign: 'SIA215', track_deg: 0,
+  route: { ...departure.latest.route, callsign: 'SIA215', origin: 'WSSS', destination: 'YPPH' },
+ });
+ const other = inbound();
+ Object.assign(other.latest, { callsign: 'SIA700', route: null, ground: true });
+ const tracks = [arrival, departure, other];
+ expect(filterTraffic(tracks, { ...nearby, query: '' })).toEqual(tracks);
+ expect(filterTraffic(tracks, { ...nearby, view: 'inbound', query: 'SQ214' })).toEqual([arrival]);
+ expect(filterTraffic(tracks, { ...nearby, view: 'outbound', query: '' })).toEqual([departure]);
+ expect(filterTraffic(tracks, { ...nearby, view: 'outbound', query: 'SQ214' })).toEqual([]);
+ expect(filterTraffic(tracks, { ...nearby, filter: 'airborne', query: '' })).toEqual([arrival, departure]);
+});
+it('exposes the Changi traffic choices and official boards when compact flight filters are closed',()=>{
+ const t = inbound();
+ const onChange = vi.fn();
+ const { rerender } = render(<TrafficList {...props} tracks={[t]} visibleTracks={[t]} mode='live' compact changiTraffic={{ view: 'nearby', onChange }} />);
+ const group = within(screen.getByRole('group', { name: 'Changi traffic' }));
+ expect(group.getByRole('button', { name: 'Nearby traffic', pressed: true })).toBeTruthy();
+ expect(group.getByRole('button', { name: 'Likely arrivals', pressed: false })).toBeTruthy();
+ fireEvent.click(group.getByRole('button', { name: 'Likely departures', pressed: false }));
+ expect(onChange).toHaveBeenCalledWith('outbound');
+ const boards = within(screen.getByRole('navigation', { name: 'Official Changi flight boards' }));
+ expect(boards.getByRole('link', { name: 'Official Changi arrivals' }).closest('details')).toBeNull();
+ expect(boards.getByRole('link', { name: 'Official Changi departures' }).closest('details')).toBeNull();
  expect(screen.getByText('Likely inbound')).toBeTruthy();
  expect(screen.getByText(/Usual route · PER → SIN/)).toBeTruthy();
- fireEvent.change(screen.getByLabelText('Changi direction'),{target:{value:'outbound'}});
- expect(screen.queryByRole('button',{name:'Select SIA214'})).toBeNull();
- rerender(<TrafficList {...props} tracks={[t]} mode='simulated' />);
+ rerender(<TrafficList {...props} tracks={[t]} visibleTracks={[t]} mode='simulated' />);
  expect(screen.getByRole('button',{name:'Select SIA214'})).toBeTruthy();
+ expect(screen.queryByRole('group', { name: 'Changi traffic' })).toBeNull();
  expect(screen.queryByText('Likely inbound')).toBeNull();
 });
 it('shows the usual route in foreign traffic without a Changi direction label',()=>{
- render(<TrafficList {...props} tracks={[inbound()]} mode="live" regionName="Bario Airport" airportCodes="BBN · WBGZ" isChangi={false}/>);
+ const t = inbound();
+ render(<TrafficList {...props} tracks={[t]} visibleTracks={[t]} mode="live" regionName="Bario Airport" airportCodes="BBN · WBGZ" isChangi={false}/>);
  expect(screen.getByText('Usual route · PER → SIN')).toBeTruthy();
  expect(screen.queryByText(/Likely inbound|Likely outbound|Direction unknown/)).toBeNull();
 });
