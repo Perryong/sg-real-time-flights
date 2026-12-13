@@ -36,6 +36,7 @@ import {isSingaporePin,relativeAircraft,type ObserverPin} from "./data/observer"
 import TrafficList from "./components/TrafficList";
 import ProviderCredits from "./components/ProviderCredits";
 import AircraftDetails, { formatTime } from "./components/AircraftDetails";
+import CabinDialog from "./cabin/CabinDialog";
 import SourceDetails from "./components/SourceDetails";
 import { JourneyPanel } from "./journey/JourneyPanel";
 import { CompletedFlightsPanel } from "./journey/CompletedFlightsPanel";
@@ -146,6 +147,7 @@ export default function App() {
       kind: "overview",
       nonce: 0,
     });
+  const [cabinTrigger, setCabinTrigger] = useState<HTMLButtonElement | null>(null);
   const [observer,setObserver]=useState<ObserverPin|null>(null);
   const [observerOpen,setObserverOpen]=useState(false),[placing,setPlacing]=useState(false);
   const [skyAim,setSkyAim]=useState<SkyAim>({heading:0,pitch:15});
@@ -238,6 +240,7 @@ export default function App() {
   }, [selectionFiltered]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      if (cabinTrigger) return;
       if (e.key === "Escape") {
         if (completedVisible && !sources && !layers) closeCompleted();
         if (compact && activePanel !== "collapsed" && !placing && !follow && !sources && !layers) closePanel();
@@ -257,7 +260,7 @@ export default function App() {
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [compact, activePanel, placing, follow, sources, layers, completedVisible]);
+  }, [compact, activePanel, placing, follow, sources, layers, completedVisible, cabinTrigger]);
   const choose = (id: string) => {
     completed.close();
     setSelected(id);
@@ -832,6 +835,7 @@ export default function App() {
             follow={follow}
             followAvailable={mapReady&&followSample(chosen,feed.now)!==null}
             shareUrl={shareable ? aircraftShareUrl(shareable, location) : undefined}
+            onExploreCabin={setCabinTrigger}
             onFollow={() => {setPlacing(false);setLayers(false);setFollowCamera({...defaultFollowCamera});setFollow(true)}}
             onClose={() => {
               setSelected(null);
@@ -963,6 +967,7 @@ export default function App() {
           <span>Not for navigation</span>
         </div>
       </footer>
+      {cabinTrigger && <CabinDialog returnFocus={cabinTrigger} onClose={() => setCabinTrigger(null)} />}
       {sources && (
         <SourceDetails
           isChangi={region==='singapore'}

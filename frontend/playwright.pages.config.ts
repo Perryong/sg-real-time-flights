@@ -14,7 +14,7 @@ export default defineConfig({
     : process.env.WEATHER_PAGES_TEST ? "weather-pages.spec.ts"
     : process.env.FOLLOW_PAGES_TEST ? "follow-pages.spec.ts"
     : process.env.OBSERVER_PAGES_TEST ? "observer-pages.spec.ts"
-    : process.env.CLOUD_PAGES_TEST ? "cloud-pages.spec.ts" : ["pages.spec.ts", "sidebar-selection-pages.spec.ts"],
+    : process.env.CLOUD_PAGES_TEST ? "cloud-pages.spec.ts" : ["pages.spec.ts", "sidebar-selection-pages.spec.ts", "cabin-pages.spec.ts"],
   timeout: process.env.CI ? 180_000 : 45_000,
   expect: { timeout: process.env.CI ? 30_000 : 5_000 },
   forbidOnly: hostedWeather,

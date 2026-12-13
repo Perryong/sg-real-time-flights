@@ -1,4 +1,5 @@
 import {
+  Armchair,
   Crosshair,
   Plane,
   X,
@@ -30,6 +31,7 @@ interface Props {
   followAvailable?: boolean;
   shareUrl?: string;
   onFollow: () => void;
+  onExploreCabin?: (trigger: HTMLButtonElement) => void;
   onClose: () => void;
 }
 export default function AircraftDetails({
@@ -41,6 +43,7 @@ export default function AircraftDetails({
   shareUrl,
   isChangi = true,
   onFollow,
+  onExploreCabin,
   onClose,
 }: Props) {
   const o = track.latest,
@@ -79,6 +82,18 @@ export default function AircraftDetails({
         </div>
       </div>
       <AircraftShare key={track.id} url={shareUrl} />
+      {onExploreCabin && (
+        <button
+          className="cabin-trigger"
+          type="button"
+          aria-haspopup="dialog"
+          onClick={(event) => onExploreCabin(event.currentTarget)}
+        >
+          <Armchair size={17} />
+          Explore cabin
+          <ArrowUpRight size={15} />
+        </button>
+      )}
       {children}
       <RouteDetails observation={o} now={now} isChangi={isChangi} />
       <div className="aircraft-silhouette" aria-hidden="true">

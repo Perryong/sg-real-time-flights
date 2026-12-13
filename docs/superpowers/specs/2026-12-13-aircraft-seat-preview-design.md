@@ -1,6 +1,6 @@
 # Aircraft seat preview
 
-Proposed for approval on 13 December 2026.
+Approved on 13 December 2026.
 
 ## Goal
 
