@@ -37,6 +37,7 @@ import TrafficList from "./components/TrafficList";
 import ProviderCredits from "./components/ProviderCredits";
 import AircraftDetails, { formatTime } from "./components/AircraftDetails";
 import CabinDialog from "./cabin/CabinDialog";
+import { resolveCabin } from "./cabin/catalog";
 import SourceDetails from "./components/SourceDetails";
 import { JourneyPanel } from "./journey/JourneyPanel";
 import { CompletedFlightsPanel } from "./journey/CompletedFlightsPanel";
@@ -147,7 +148,7 @@ export default function App() {
       kind: "overview",
       nonce: 0,
     });
-  const [cabinTrigger, setCabinTrigger] = useState<HTMLButtonElement | null>(null);
+  const [cabinRequest, setCabinRequest] = useState<{ key: string; trigger: HTMLButtonElement } | null>(null);
   const [observer,setObserver]=useState<ObserverPin|null>(null);
   const [observerOpen,setObserverOpen]=useState(false),[placing,setPlacing]=useState(false);
   const [skyAim,setSkyAim]=useState<SkyAim>({heading:0,pitch:15});
@@ -190,6 +191,15 @@ export default function App() {
   const sceneTracks = filterChangiMap ? visibleTracks : tracks;
   const chosen = tracks.find((t) => t.id === selected);
   const selectionFiltered = filterChangiMap && !!chosen && !visibleTracks.includes(chosen);
+  const cabin = chosen && !selectionFiltered && !follow && view !== "sky"
+    ? resolveCabin(feed.mode, chosen.latest, Date.now()) : null;
+  const cabinKey = cabin?.kind === "verified"
+    ? `${chosen?.id}:${cabin.registration}:${cabin.profile.id}`
+    : cabin?.kind === "example" ? `${chosen?.id}:example` : null;
+  const cabinOpen = cabinRequest?.key === cabinKey ? cabinRequest : null;
+  useEffect(() => {
+    if (!cabinOpen) setCabinRequest(null);
+  }, [cabinOpen]);
   if (chosen) previousSelection.current = chosen;
   const journeyTrack = selected && previousSelection.current?.id === selected ? previousSelection.current : null;
   const history = useJourney(journeyTrack, region === "singapore", feed.getNow, !!chosen);
@@ -240,7 +250,7 @@ export default function App() {
   }, [selectionFiltered]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (cabinTrigger) return;
+      if (cabinOpen) return;
       if (e.key === "Escape") {
         if (completedVisible && !sources && !layers) closeCompleted();
         if (compact && activePanel !== "collapsed" && !placing && !follow && !sources && !layers) closePanel();
@@ -260,7 +270,7 @@ export default function App() {
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [compact, activePanel, placing, follow, sources, layers, completedVisible, cabinTrigger]);
+  }, [compact, activePanel, placing, follow, sources, layers, completedVisible, cabinOpen]);
   const choose = (id: string) => {
     completed.close();
     setSelected(id);
@@ -827,7 +837,7 @@ export default function App() {
           state={completed.state}
           onSearch={completed.search} onOpenLeg={completed.openLeg} onBack={completed.back} onClose={closeCompleted}
         >{journeyPanel}</CompletedFlightsPanel>}
-        {chosen && !follow && !selectionFiltered && view!=='sky' && (
+        {chosen && cabin && (
           <AircraftDetails
             isChangi={activeRegion.name==='Singapore'}
             track={chosen}
@@ -835,7 +845,8 @@ export default function App() {
             follow={follow}
             followAvailable={mapReady&&followSample(chosen,feed.now)!==null}
             shareUrl={shareable ? aircraftShareUrl(shareable, location) : undefined}
-            onExploreCabin={setCabinTrigger}
+            cabin={cabin}
+            onExploreCabin={cabinKey ? (trigger) => setCabinRequest({ key: cabinKey, trigger }) : undefined}
             onFollow={() => {setPlacing(false);setLayers(false);setFollowCamera({...defaultFollowCamera});setFollow(true)}}
             onClose={() => {
               setSelected(null);
@@ -967,7 +978,13 @@ export default function App() {
           <span>Not for navigation</span>
         </div>
       </footer>
-      {cabinTrigger && <CabinDialog returnFocus={cabinTrigger} onClose={() => setCabinTrigger(null)} />}
+      {cabinOpen && <CabinDialog
+        returnFocus={cabinOpen.trigger}
+        profile={cabin?.kind === "verified" ? cabin.profile : undefined}
+        registration={cabin?.kind === "verified" ? cabin.registration : undefined}
+        registrationSources={cabin?.kind === "verified" ? cabin.registrationSources : undefined}
+        onClose={() => setCabinRequest(null)}
+      />}
       {sources && (
         <SourceDetails
           isChangi={region==='singapore'}

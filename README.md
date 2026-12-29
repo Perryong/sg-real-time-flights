@@ -10,6 +10,8 @@ In **Demo**, select **SYN 103** and choose **Follow aircraft** to see the A320. 
 
 In the hosted **Live** view, choose **Malaysia** and search by airport name or code to see nearby aircraft, modelled wind and the airport’s five-day outlook. [Malaysian airport inventory](data/malaysia/SOURCES.md)
 
+In **Live**, select an aircraft and choose **Explore cabin** to pick a seat and look through its window in 3D. The tracker checks the registration against a dated list of airline layouts. **Cabin layout unavailable** means the tracker cannot verify that aircraft's seating arrangement. **Demo** has an example cabin. [Cabin layouts and evidence](frontend/src/cabin/registrations.ts)
+
 ## Run locally
 
 Run these commands from the repository root with Python 3.13 and Node.js 26.
