@@ -15,7 +15,7 @@ const flights = [
 ];
 
 async function serveCabinTraffic(page: Page) {
-  await page.clock.setFixedTime(checkedAt);
+  await page.clock.install({ time: checkedAt });
   const time = checkedAt.getTime() / 1000;
   const frame = structuredClone(firstFrame);
   let changed = false;
@@ -115,6 +115,7 @@ test("the selected aircraft's registration selects the variant and a conflicting
   const dialog = page.getByRole("dialog", { name: "Airbus A320-200 cabin" });
   await expect(dialog).toBeVisible();
   reportConflict();
-  await expect(dialog).toBeHidden({ timeout: 25_000 });
+  await page.clock.fastForward(16_000);
+  await expect(dialog).toBeHidden();
   await expect(details.getByText("Cabin layout unavailable", { exact: true })).toBeVisible();
 });
