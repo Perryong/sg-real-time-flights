@@ -1,6 +1,6 @@
 import { Cartesian3, CesiumWidget, Color, type PerspectiveFrustum } from "cesium";
 import { addCabinMeshes } from "./CabinMeshes";
-import { cabin, type CabinSeat } from "./layout";
+import type { CabinLayout, CabinSeat } from "./layout";
 
 export type CabinScene = {
   moveTo: (seat: CabinSeat) => void;
@@ -13,7 +13,7 @@ export type CabinScene = {
 type SceneEvents = { onReady: () => void; onError: () => void };
 const radians = Math.PI / 180;
 
-export function createCabinScene(host: HTMLElement, firstSeat: CabinSeat, { onReady, onError }: SceneEvents): CabinScene {
+export function createCabinScene(host: HTMLElement, layout: CabinLayout, firstSeat: CabinSeat, { onReady, onError }: SceneEvents): CabinScene {
   const widget = new CesiumWidget(host, {
     baseLayer: false,
     globe: false,
@@ -73,7 +73,7 @@ export function createCabinScene(host: HTMLElement, firstSeat: CabinSeat, { onRe
     cancelAnimationFrame(animation);
     seat = next;
     Cartesian3.fromElements(...seat.eye, camera.position);
-    aim(0, 0);
+    aim(seat.rearFacing ? Math.PI : 0, 0);
   }
 
   function animateAim(nextYaw: number, nextPitch: number) {
@@ -103,7 +103,7 @@ export function createCabinScene(host: HTMLElement, firstSeat: CabinSeat, { onRe
     frustum.fov = 100 * radians;
     frustum.near = 0.035;
     frustum.far = 1100;
-    addCabinMeshes(scene);
+    addCabinMeshes(scene, layout);
     moveTo(firstSeat);
   } catch (error) {
     destroy();
@@ -117,14 +117,15 @@ export function createCabinScene(host: HTMLElement, firstSeat: CabinSeat, { onRe
       aim(yaw + horizontal * radians, pitch + vertical * radians);
     },
     lookToWindow: () => {
+      if (!seat.window) return;
       const [x, y, z] = seat.window.center;
       const [eyeX, eyeY, eyeZ] = seat.eye;
       const dx = x - eyeX;
-      const dy = y - eyeY - cabin.windowWidth * 0.12;
-      const dz = z - eyeZ - cabin.windowHeight * 0.09;
+      const dy = y - eyeY - layout.windowWidth * 0.12;
+      const dz = z - eyeZ - layout.windowHeight * 0.09;
       animateAim(Math.atan2(dx, dy), Math.atan2(dz, Math.hypot(dx, dy)));
     },
-    reset: () => animateAim(0, 0),
+    reset: () => animateAim(seat.rearFacing ? Math.PI : 0, 0),
     destroy,
   };
 }

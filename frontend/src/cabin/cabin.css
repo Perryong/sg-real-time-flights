@@ -53,6 +53,10 @@
   backdrop-filter: blur(5px);
 }
 
+.cabin-dialog--wide {
+  width: min(550px, calc(100vw - 48px));
+}
+
 .cabin-dialog--preview {
   width: min(1210px, calc(100vw - 48px));
 }
@@ -83,6 +87,12 @@
   letter-spacing: -0.025em;
 }
 
+.cabin-header p {
+  margin-top: 3px;
+  color: var(--cabin-muted);
+  font-size: 13px;
+}
+
 .cabin-close,
 .cabin-back,
 .cabin-look-controls button {
@@ -96,6 +106,7 @@
 }
 
 .cabin-close {
+  flex: 0 0 auto;
   color: var(--cabin-muted);
 }
 
@@ -132,7 +143,7 @@
   justify-content: center;
   gap: 4px;
   width: 89px;
-  margin: 0 auto 8px;
+  margin: 0 auto;
   padding: 7px 0 3px;
   border: 1px solid #394d57;
   border-bottom: 0;
@@ -143,46 +154,35 @@
   text-transform: uppercase;
 }
 
-.cabin-columns,
-.cabin-row {
-  display: grid;
-  grid-template-columns: 25px repeat(3, minmax(0, 1fr)) 19px repeat(3, minmax(0, 1fr));
-  gap: 4px;
-  align-items: center;
-}
-
-.cabin-columns {
-  padding: 0 9px;
-  color: var(--cabin-muted);
-  font: 500 12px var(--mono);
-}
-
-.cabin-column-A { grid-column: 2; }
-.cabin-column-B { grid-column: 3; }
-.cabin-column-C { grid-column: 4; }
-.cabin-column-D { grid-column: 6; }
-.cabin-column-E { grid-column: 7; }
-.cabin-column-F { grid-column: 8; }
-
 .cabin-seat-scroll {
   overflow: auto;
   scrollbar-width: thin;
   scrollbar-color: #4c5d64 transparent;
   overscroll-behavior: contain;
-  padding: 0 16px 0 22px;
-  border-top: 1px solid #2b404c;
+  padding: 0 12px 0 15px;
+}
+
+.cabin-dialog--wide .cabin-map-sheet {
+  min-width: 350px;
+}
+
+@media (min-width: 801px) and (min-height: 501px) {
+  .cabin-dialog--wide.cabin-dialog--preview .cabin-body {
+    grid-template-columns: min(490px, 48%) minmax(0, 1fr);
+  }
 }
 
 .cabin-fuselage {
   padding: 3px 0 15px;
   border: 1px solid #40525a;
-  border-top: 0;
   border-radius: 8px 8px 46px 46px;
   background: #182833;
 }
 
 .cabin-row {
-  position: relative;
+  display: grid;
+  grid-template-columns: 25px minmax(0, 1fr);
+  align-items: center;
   padding: 1px 8px;
 }
 
@@ -196,8 +196,16 @@
   font: 500 11px var(--mono);
 }
 
-.cabin-seat {
+.cabin-seat-track {
   position: relative;
+  height: 44px;
+}
+
+.cabin-seat {
+  position: absolute;
+  top: 0;
+  max-width: 74px;
+  transform: translateX(-50%);
   min-width: 0;
   height: 44px;
   border: 1px solid transparent;
@@ -234,6 +242,11 @@
   background: #c3ed90;
 }
 
+.cabin-seat--rear::before {
+  border-top-width: 3px;
+  border-bottom-width: 1px;
+}
+
 .cabin-seat:focus-visible {
   outline-offset: 0;
 }
@@ -243,6 +256,23 @@
   gap: 10px;
   padding: 12px 6px 16px;
   border-top: 1px solid var(--cabin-line);
+}
+
+.cabin-class,
+.cabin-row-features {
+  padding: 4px 8px;
+  color: #b1c0c8;
+  text-align: center;
+  font-size: 12px;
+}
+
+.cabin-class {
+  background: #213743;
+  font-weight: 650;
+}
+
+.cabin-row-features {
+  border-bottom: 1px dashed #46595e;
 }
 
 .cabin-wing-legend {
@@ -276,6 +306,34 @@
 
 .cabin-seat-summary span {
   color: #8b9ba4;
+}
+
+.cabin-seat-specs,
+.cabin-sources {
+  color: var(--cabin-muted);
+  font-size: 12px;
+}
+
+.cabin-seat-specs {
+  margin-top: 3px;
+}
+
+.cabin-sources summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.cabin-sources ul {
+  display: grid;
+  gap: 4px;
+  max-height: 110px;
+  margin-top: 4px;
+  padding-left: 18px;
+  overflow: auto;
+}
+
+.cabin-sources a {
+  color: #c3ed90;
 }
 
 .cabin-preview-trigger {
@@ -392,14 +450,17 @@
   white-space: nowrap;
 }
 
+.cabin-look-controls button:disabled {
+  opacity: 0.55;
+}
+
 .cabin-preview-hint {
   color: var(--cabin-muted);
   font-size: 12px;
 }
 
 @media (max-width: 800px), (max-height: 500px) {
-  .cabin-dialog,
-  .cabin-dialog--preview {
+  .cabin-dialog {
     width: 100%;
     height: 100dvh;
     border: 0;
@@ -439,21 +500,14 @@
     padding-right: 7px;
   }
 
-  .cabin-row,
-  .cabin-columns {
-    gap: 3px;
-  }
-
   .cabin-selection {
     padding-bottom: max(14px, env(safe-area-inset-bottom));
   }
 }
 
 @media (max-width: 380px) {
-  .cabin-row,
-  .cabin-columns {
-    grid-template-columns: 21px repeat(3, minmax(0, 1fr)) 13px repeat(3, minmax(0, 1fr));
-    gap: 1px;
+  .cabin-close span {
+    display: none;
   }
 
   .cabin-look-controls {

@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { RotateCcw, Scan } from "lucide-react";
-import type { CabinSeat } from "./layout";
+import type { CabinLayout, CabinSeat } from "./layout";
 import type { CabinScene } from "./CabinScene";
 
 const arrowTurns = {
@@ -10,7 +10,7 @@ const arrowTurns = {
   ArrowDown: [0, -8],
 } as const;
 
-export default function CabinPreview({ seat }: { seat: CabinSeat }) {
+export default function CabinPreview({ seat, layout, cabinName }: { seat: CabinSeat; layout: CabinLayout; cabinName: string }) {
   const [status, setStatus] = useState<"loading" | "ready" | "unavailable">("loading");
   const viewport = useRef<HTMLDivElement>(null);
   const renderTarget = useRef<HTMLDivElement>(null);
@@ -43,7 +43,7 @@ export default function CabinPreview({ seat }: { seat: CabinSeat }) {
 
     void import("./CabinScene").then(({ createCabinScene }) => {
       if (!active) return;
-      controller.current = createCabinScene(target, activeSeat.current, {
+      controller.current = createCabinScene(target, layout, activeSeat.current, {
         onReady: () => { if (active) setStatus("ready"); },
         onError: fail,
       });
@@ -53,7 +53,7 @@ export default function CabinPreview({ seat }: { seat: CabinSeat }) {
       controller.current?.destroy();
       controller.current = null;
     };
-  }, []);
+  }, [layout]);
 
   function turnWithKeys(event: KeyboardEvent<HTMLDivElement>) {
     if (!Object.hasOwn(arrowTurns, event.key) || status !== "ready") return;
@@ -84,8 +84,9 @@ export default function CabinPreview({ seat }: { seat: CabinSeat }) {
   return (
     <>
       <div className="cabin-preview-title">
-        <h3>Example cabin · Seat {seat.id}</h3>
-        <p>Illustrative cabin and scenery</p>
+        <h3>{cabinName} · Seat {seat.id}</h3>
+        <p>{layout.aircraftType ? "Some 3D details are approximate" : "Illustrative cabin and scenery"}</p>
+        {seat.windowless && <p>This seat has no window.</p>}
       </div>
       <div
         ref={viewport}
@@ -111,7 +112,7 @@ export default function CabinPreview({ seat }: { seat: CabinSeat }) {
       {status !== "unavailable" && (
         <div className="cabin-preview-footer">
           <div ref={lookControls} className="cabin-look-controls">
-            <button type="button" disabled={status !== "ready"} onClick={() => controller.current?.lookToWindow()}>
+            <button type="button" disabled={status !== "ready" || !seat.window} onClick={() => controller.current?.lookToWindow()}>
               <Scan size={16} />Look toward window
             </button>
             <button type="button" disabled={status !== "ready"} onClick={() => controller.current?.reset()}>

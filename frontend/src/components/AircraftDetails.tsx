@@ -13,6 +13,7 @@ import RouteDetails from "./RouteDetails";
 import AircraftShare from "./AircraftShare";
 import { freshness } from "../data/freshness";
 import { displayPosition } from "../data/display";
+import type { CabinAvailability } from "../cabin/catalog";
 export const titleCase = (s: string) =>
   s.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase());
 export const formatTime = (t: number | null, zone: 'SGT'|'MYT'='SGT') =>
@@ -30,6 +31,7 @@ interface Props {
   follow: boolean;
   followAvailable?: boolean;
   shareUrl?: string;
+  cabin?: CabinAvailability;
   onFollow: () => void;
   onExploreCabin?: (trigger: HTMLButtonElement) => void;
   onClose: () => void;
@@ -41,6 +43,7 @@ export default function AircraftDetails({
   follow,
   followAvailable = true,
   shareUrl,
+  cabin,
   isChangi = true,
   onFollow,
   onExploreCabin,
@@ -82,7 +85,13 @@ export default function AircraftDetails({
         </div>
       </div>
       <AircraftShare key={track.id} url={shareUrl} />
-      {onExploreCabin && (
+      {cabin?.kind === "unavailable" && (
+        <p className="cabin-unavailable"><Armchair size={17} aria-hidden="true" />Cabin layout unavailable</p>
+      )}
+      {cabin?.kind === "verified" && (
+        <p className="cabin-configuration">{cabin.profile.operator} · {cabin.profile.configuration}</p>
+      )}
+      {onExploreCabin && cabin?.kind !== "unavailable" && (
         <button
           className="cabin-trigger"
           type="button"
